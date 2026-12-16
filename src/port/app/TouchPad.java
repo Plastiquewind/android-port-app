@@ -56,8 +56,6 @@ public final class TouchPad extends View {
         public int alphaPercent = 100;
         /** CAMERA_STICK or CAMERA_SWIPE (touch_camera: "stick" or "swipe"). */
         public int camera = CAMERA_STICK;
-        /** Swipe camera speed, percent of SwipeCamera's full speed: 50 needs twice the finger travel. */
-        public int swipePercent = 100;
         /** The game's inner dead zone on the right stick, as a fraction of full deflection: a swipe starts just past
          *  it, so the slowest finger still turns the view. XInput's XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE by default. */
         public float swipeDeadZone = 8689f / 32767f;
@@ -193,7 +191,7 @@ public final class TouchPad extends View {
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
         tapClicks = options.tapClicks;
-        swipe = new SwipeCamera(options.swipePercent, options.swipeDeadZone);
+        swipe = new SwipeCamera(100, options.swipeDeadZone);
         setAlpha(Math.max(10, Math.min(100, options.alphaPercent)) / 100f);
         for (int i = 0; i < touches.length; ++i) touches[i] = new Touch();
         paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
