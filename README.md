@@ -8,7 +8,8 @@ about any game.
 | --- | --- |
 | `CrashReport` | Bounded reads and atomic writes of crash journals; readable exit reasons (`ApplicationExitInfo`) |
 | `GameFiles` | The game's files as Java reads them: its folder, or a stored ZIP the launcher plays in place (the launcher's `ZMI1` index) |
-| `FpsCounter`, `FpsOverlay` | An FPS counter drawn over the game with every renderer, with DXVK's HUD numbers |
+| `FpsCounter`, `FpsOverlay` | An FPS counter drawn over the game with every renderer, with DXVK's HUD numbers: the frame rate alone, with frame times, or with system lines |
+| `TouchPad`, `SwipeCamera`, `Gamepads` | An on-screen Xbox 360 pad for XInput controller 0 (the host's `touch_pad.c`), with the camera on a virtual right stick or on swipes, hidden while a controller is in use |
 | `SystemInfo` | The counter's system lines (CPU clocks and load, GPU, driver); the activity sets `SystemInfo.gpuStrings` for OpenGL ES |
 | `TextInputDialog` | A platform text editor over the game for the game's text fields |
 | `UiTouchInput` | Pointing at and dragging through an original PC menu with touch, as a mouse would |
@@ -17,7 +18,7 @@ The game's build compiles `src/` with its own Java ([android-port-build](https:/
 does when the game holds this repository as `ext/android-port-app`).
 
 ```powershell
-python -m unittest tests.test_crash_report tests.test_fps_counter
+python -m unittest tests.test_crash_report tests.test_fps_counter tests.test_swipe_camera
 ```
 
 GPL-3.0-or-later (`LICENSE`); from the [Batman: Arkham City Android port](https://github.com/Plastiquewind/BatmanArkhamCityRecomp).

@@ -1,15 +1,17 @@
 # android-port-app: notes for agents
 
 Shared Java for the game activity of an Android port (package `port.app`): crash journals, game files from a folder
-or a stored ZIP, the FPS counter and overlay, system information, a text input dialog, touch pointing in PC menus.
-The game's own activity, controls and settings stay in the game's repository. See `README.md`.
+or a stored ZIP, the FPS counter and overlay, system information, a text input dialog, touch pointing in PC menus,
+the on-screen Xbox 360 pad (`TouchPad`). The game's own activity, game-specific controls and settings stay in the
+game's repository; the game passes the pad its JNI through `TouchPad.Host` and its launcher options through
+`TouchPad.Options`. See `README.md`.
 
 ## Build and test
 
 The game's build (`ext/android-port-build/tools/build_apk.py`) compiles `src/` with the game's Java.
 
 ```powershell
-python -m unittest tests.test_crash_report tests.test_fps_counter
+python -m unittest tests.test_crash_report tests.test_fps_counter tests.test_swipe_camera
 ```
 
 ## Rules specific to this repository
