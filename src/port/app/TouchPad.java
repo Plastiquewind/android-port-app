@@ -477,9 +477,12 @@ public final class TouchPad extends View {
                 /* Options.tapClicks: a quick tap off the buttons clicks where it landed. */
                 if (tapClicks && (t.kind == KIND_STICK || t.kind == KIND_LOOK) && !t.moved
                     && event.getEventTime() - t.downTime < TAP_MS && getWidth() > 0 && getHeight() > 0) {
-                    host.pointer(t.downX / getWidth(), t.downY / getHeight());
-                    host.mouseButton(true);
-                    host.mouseButton(false);
+                    /* As a menu tap: the cursor first, the press and release a few frames later, so a game that
+                       reads the mouse once a frame sees both. */
+                    menuFlush();
+                    menuPointer(t.downX, t.downY);
+                    handler.postDelayed(menuPress, 50);
+                    handler.postDelayed(menuRelease, 100);
                 }
                 t.id = -1; t.button = null; t.mask = 0;
             }
