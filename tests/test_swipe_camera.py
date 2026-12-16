@@ -62,9 +62,9 @@ class SwipeCameraTest(unittest.TestCase):
         rows = self.frames(100, 0.0, 2.0, *(["1.5,0"] * 12))
         self.assertAlmostEqual(rows[-1][1], 0.25, places=2)
         self.assertEqual(rows[-1][2], 0.0)
-        # The smoothing rises to it: each frame closer, never past.
-        xs = [r[1] for r in rows[1:]]
-        self.assertEqual(xs, sorted(xs))
+        # A steady drag holds one tilt from its first frame: no ramp, no overshoot.
+        for r in rows[1:]:
+            self.assertAlmostEqual(r[1], 0.25, places=4)
 
     def test_dead_zone_and_full_deflection(self):
         slow = self.frames(100, 0.25, 2.0, *(["0.2,0"] * 12))[-1][1]
@@ -88,6 +88,24 @@ class SwipeCameraTest(unittest.TestCase):
         # Travel between touch-down and the first frame is not lost: it shows in the frame after.
         rows = self.frames(100, 0.0, 2.0, "3,0")
         self.assertGreater(rows[1][1], 0)
+
+    def test_slow_drag_with_sparse_touch_reports_is_steady(self):
+        # A slow finger reports every third frame (20 Hz at 60 Hz): once the window is full the stick holds one
+        # tilt, past the dead zone, instead of jumping between a tilt and none (the stutter).
+        rows = self.frames(100, 0.25, 2.7, *(["0.6,0", "0,0", "0,0"] * 8))
+        tail = [r[1] for r in rows[-12:]]
+        self.assertTrue(all(x > 0.25 for x in tail), tail)
+        self.assertLess(max(tail) - min(tail), 0.01, tail)
+
+    def test_sub_pixel_travel_turns(self):
+        # 0.1 px a frame (6 px/s, about 2.2 pad units/s at unit 2.7): slow, but a drag, so it turns.
+        x = self.frames(100, 0.25, 2.7, *(["0.1,0"] * 12))[-1][1]
+        self.assertGreater(x, 0.25)
+
+    def test_jitter_is_rest(self):
+        # A resting finger's jitter (back and forth by a fraction of a pixel) does not creep the camera.
+        rows = self.frames(100, 0.25, 2.7, *(["0.3,0", "-0.3,0"] * 6))
+        self.assertEqual([r[1] for r in rows[-4:]], [0.0] * 4)
 
     def test_rest_and_release_centre(self):
         rows = self.frames(100, 0.25, 2.0, *(["5,0"] * 6), *(["0,0"] * 8), "up")
