@@ -44,6 +44,11 @@ public final class TouchPad extends View {
         void mouseButton(boolean down);
         /** The mouse wheel, WHEEL_DELTA (120) a notch, positive away from the user: GameActivity.nativeMouseWheel. */
         void mouseWheel(int delta);
+        /** In swipe mode, a look finger's movement in pixels since its last sample (y down positive) at the event's
+            time in ms, for a game that turns the camera by mouse-like deltas: true takes the movement, and the right
+            stick stays centred. A stick has a top speed, a mouse-like turn has none. The default returns false: the
+            swipe drives the right stick. */
+        default boolean look(float dx, float dy, long timeMs) { return false; }
     }
 
     public static final int CAMERA_STICK = 0, CAMERA_SWIPE = 1;
@@ -443,7 +448,8 @@ public final class TouchPad extends View {
                     if (len > 1) { stickX += (dx - dx / len) * stickRadius; stickY += (dy - dy / len) * stickRadius; dx /= len; dy /= len; }
                     moveX = dx; moveY = -dy;
                 } else if (t.kind == KIND_LOOK && camera == CAMERA_SWIPE) {
-                    swipe.move(t.x - t.lastX, t.y - t.lastY);
+                    if (!host.look(t.x - t.lastX, t.y - t.lastY, event.getEventTime()))
+                        swipe.move(t.x - t.lastX, t.y - t.lastY);
                 } else if (t.kind == KIND_LOOK) {
                     /* A stick where the finger landed, held where the finger rests; past the rim it follows
                        the finger, like the move stick. */
