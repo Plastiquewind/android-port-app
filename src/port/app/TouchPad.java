@@ -163,11 +163,12 @@ public final class TouchPad extends View {
     private int menuId = -1, menuKind;
     private boolean menuPressed;
     private float menuStartX, menuStartY, menuX, menuY, menuScroll;
-    private final Runnable menuPress = () -> host.mouseButton(true);
-    private final Runnable menuRelease = () -> host.mouseButton(false);
+    /* Through mouseButton(): a field initializer may not read the final host before the constructor sets it. */
+    private final Runnable menuPress = () -> mouseButton(true);
+    private final Runnable menuRelease = () -> mouseButton(false);
     /** A drag's press: the cursor has rested on the start point for a few frames, then follows the finger. */
     private final Runnable menuDragPress = () -> {
-        host.mouseButton(true);
+        mouseButton(true);
         menuPressed = true;
         menuPointer(menuX, menuY);
     };
@@ -550,6 +551,8 @@ public final class TouchPad extends View {
         default: return true;
         }
     }
+
+    private void mouseButton(boolean down) { host.mouseButton(down); }
 
     private void menuPointer(float x, float y) {
         host.pointer(x / getWidth(), y / getHeight());
