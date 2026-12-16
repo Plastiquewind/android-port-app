@@ -32,6 +32,8 @@ public final class FpsOverlay extends View {
     private final Source source;
     private final SystemInfo system;
     private final float unit;
+    /** false: the frame rate line alone. */
+    private final boolean frameTimes;
     private final int[] intervals = new int[FpsCounter.POINTS];
     private final int[] graphPixels = new int[FpsCounter.POINTS * GRAPH_HEIGHT];
     private final Bitmap graph = Bitmap.createBitmap(FpsCounter.POINTS, GRAPH_HEIGHT, Bitmap.Config.ARGB_8888);
@@ -65,10 +67,20 @@ public final class FpsOverlay extends View {
 
     /** system: null for the frame rate and frame times only. */
     public FpsOverlay(Context context, float scale, Source source, SystemInfo system) {
+        this(context, scale, source, system, true);
+    }
+
+    /** The frame rate alone (FpsCounter.FRAME_RATE): DXVK's fps item, no graph, min/max or system lines. */
+    public static FpsOverlay frameRateOnly(Context context, float scale, Source source) {
+        return new FpsOverlay(context, scale, source, null, false);
+    }
+
+    private FpsOverlay(Context context, float scale, Source source, SystemInfo system, boolean frameTimes) {
         super(context);
         this.unit = scale;
         this.source = source;
         this.system = system;
+        this.frameTimes = frameTimes;
         Typeface mono = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
         fill.setTypeface(mono);
         outline.setTypeface(mono);
@@ -113,6 +125,11 @@ public final class FpsOverlay extends View {
             frameRate = FpsCounter.frameRate(frames - sampleFrames, now - sampleUs);
             sampleFrames = frames;
             sampleUs = now;
+        }
+        if (!frameTimes) {
+            /* "FPS: " and up to "9999.9" in the 16-unit text, its outline included */
+            invalidate(0, 0, (int) Math.ceil((8 + 60 + 0.75f * 16 * 6 + 8) * unit), (int) Math.ceil(32 * unit));
+            return;
         }
         /* HudFrameTimeItem::render: each frame a column of the 304 x 40 graph, filled from the bottom */
         long low = Long.MAX_VALUE, high = 0;
@@ -161,6 +178,7 @@ public final class FpsOverlay extends View {
         y += 16;
         text(canvas, "FPS:", x, y, 16, FpsCounter.LABEL);
         text(canvas, frameRate, x + 60, y, 16, FpsCounter.VALUE);
+        if (!frameTimes) return;
         y += 8;
         graphTarget.set(x * unit, y * unit, (x + FpsCounter.POINTS) * unit, (y + GRAPH_HEIGHT) * unit);
         canvas.drawBitmap(graph, graphSource, graphTarget, pixels);

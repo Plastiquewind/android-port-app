@@ -22,7 +22,24 @@ public final class FpsCounter {
     private static final String[] THERMAL = {"none", "light", "moderate", "severe", "critical", "emergency", "shutdown"};
     private static final String[] GAME_MODE = {"", "standard", "performance", "battery", "custom"};
 
+    /** What the counter shows, from the launcher's fps_counter value: nothing, the frame rate alone, DXVK's
+     *  fps and frametimes items, or those with the system lines. */
+    public static final int OFF = 0, FRAME_RATE = 1, FRAME_TIMES = 2, SYSTEM = 3;
+
     private FpsCounter() {}
+
+    /** The fps_counter option's value as a mode: "1" frame rate and frame times, "2" with the system lines,
+     *  "3" the frame rate alone, anything else off. null (the game started without the launcher) gives
+     *  whenUnset. The values keep their meaning from before "3" existed, so saved settings stay valid. */
+    public static int mode(String option, int whenUnset) {
+        if (option == null) return whenUnset;
+        switch (option.trim()) {
+        case "1": return FRAME_TIMES;
+        case "2": return SYSTEM;
+        case "3": return FRAME_RATE;
+        default: return OFF;
+        }
+    }
 
     /** The overlay's scale for a display density: DXVK's HUD at scale 2 on a 420 dpi phone, the same
      *  physical size elsewhere; quarter steps between 1 and 4. */

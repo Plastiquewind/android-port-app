@@ -75,6 +75,7 @@ public class FpsCounterCheck {
             case "ms": out.append(FpsCounter.milliseconds(FpsCounter.tenths(Integer.parseInt(p[1])))); break;
             case "scale": out.append(FpsCounter.hudScale(Float.parseFloat(p[1]))); break;
             case "srgb": out.append(FpsCounter.srgb(Integer.parseInt(p[1]))); break;
+            case "mode": out.append(FpsCounter.mode(p.length > 1 ? p[1] : null, -1)); break;
             case "system": system(); continue;
             default: throw new IllegalArgumentException(a);
             }
@@ -160,6 +161,11 @@ class FpsCounterTest(unittest.TestCase):
     def test_hud_scale(self):
         self.assertEqual(self.run_check("scale:2.625", "scale:2.0", "scale:1.0", "scale:3.5", "scale:9"),
                          ["2.0", "1.5", "1.0", "2.75", "4.0"])
+
+    def test_option_modes(self):
+        # "1" and "2" keep their meaning from before the frame-rate-only "3"; null is the caller's default.
+        self.assertEqual(self.run_check("mode:0", "mode:1", "mode:2", "mode:3", "mode: 3", "mode:junk", "mode"),
+                         ["0", "2", "3", "1", "1", "0", "-1"])
 
     def test_system_lines(self):
         self.assertEqual(self.run_check("system"), ["PASS system"])
