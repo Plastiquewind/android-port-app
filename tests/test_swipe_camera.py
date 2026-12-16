@@ -58,8 +58,8 @@ class SwipeCameraTest(unittest.TestCase):
         self.assertEqual(self.frames(100, 0.25, 2.0)[0], (True, 0.0, 0.0))
 
     def test_steady_swipe_settles_at_its_speed(self):
-        # 400 units/s at unit 2 is 800 px/s; a quarter of that, 200 px/s, is 3.33 px a 60 Hz frame.
-        rows = self.frames(100, 0.0, 2.0, *(["3.3333,0"] * 12))
+        # 180 units/s at unit 2 is 360 px/s; a quarter of that, 90 px/s, is 1.5 px a 60 Hz frame.
+        rows = self.frames(100, 0.0, 2.0, *(["1.5,0"] * 12))
         self.assertAlmostEqual(rows[-1][1], 0.25, places=2)
         self.assertEqual(rows[-1][2], 0.0)
         # The smoothing rises to it: each frame closer, never past.
@@ -67,7 +67,7 @@ class SwipeCameraTest(unittest.TestCase):
         self.assertEqual(xs, sorted(xs))
 
     def test_dead_zone_and_full_deflection(self):
-        slow = self.frames(100, 0.25, 2.0, *(["0.5,0"] * 12))[-1][1]
+        slow = self.frames(100, 0.25, 2.0, *(["0.2,0"] * 12))[-1][1]
         self.assertGreater(slow, 0.25)
         self.assertLess(slow, 0.3)
         fast = self.frames(100, 0.25, 2.0, *(["100,0"] * 12))[-1][1]
@@ -76,12 +76,18 @@ class SwipeCameraTest(unittest.TestCase):
     def test_up_is_positive_and_direction_kept(self):
         x, y = self.frames(100, 0.0, 2.0, *(["3.3333,-3.3333"] * 12))[-1][1:]
         self.assertGreater(y, 0)
-        self.assertAlmostEqual(x, -y * -1, places=4)
+        self.assertAlmostEqual(x, y, places=4)
 
     def test_speed_percent(self):
-        base = self.frames(100, 0.0, 2.0, *(["2,0"] * 12))[-1][1]
-        double = self.frames(200, 0.0, 2.0, *(["2,0"] * 12))[-1][1]
-        self.assertAlmostEqual(base, 2 * double, places=3)
+        # Half the speed needs twice the travel for the same deflection.
+        full = self.frames(100, 0.0, 2.0, *(["1,0"] * 12))[-1][1]
+        half = self.frames(50, 0.0, 2.0, *(["1,0"] * 12))[-1][1]
+        self.assertAlmostEqual(full, 2 * half, places=3)
+
+    def test_travel_before_first_frame_counts(self):
+        # Travel between touch-down and the first frame is not lost: it shows in the frame after.
+        rows = self.frames(100, 0.0, 2.0, "3,0")
+        self.assertGreater(rows[1][1], 0)
 
     def test_rest_and_release_centre(self):
         rows = self.frames(100, 0.25, 2.0, *(["5,0"] * 6), *(["0,0"] * 8), "up")

@@ -3,12 +3,12 @@ package port.app;
 /** The touch pad's swipe camera (TouchPad.CAMERA_SWIPE): a finger's travel turned into a right stick deflection,
  *  so a game that only turns its camera with the stick follows the finger and stops when it rests. Each display
  *  frame takes the travel since the last one as a speed; full deflection is FULL_UNITS_PER_S pad units a second
- *  (a unit is 1/400 of the screen's short side), scaled by the speed percentage. A moving finger always deflects
- *  past the game's inner dead zone, so slow swipes still turn. Plain Java, so tests/test_swipe_camera.py runs it
+ *  (a unit is 1/400 of the screen's short side) at 100%, and a lower percentage needs more travel for the same
+ *  turn. A moving finger always deflects past the game's inner dead zone, so slow swipes still turn. Plain Java, so tests/test_swipe_camera.py runs it
  *  on a PC. */
 public final class SwipeCamera {
-    /** Finger speed for full deflection at 100%, in pad units a second: one screen height a second. */
-    static final float FULL_UNITS_PER_S = 400;
+    /** Finger speed for full deflection at 100%, in pad units a second: 3 units a 60 Hz frame. */
+    static final float FULL_UNITS_PER_S = 180;
     /** Below this deflection (before the dead zone) the finger counts as resting: touch jitter. */
     static final float REST = 0.02f;
     /** A frame interval longer than this (a dropped frame, the first one) counts as this long. */
@@ -19,7 +19,7 @@ public final class SwipeCamera {
     private long lastNs = -1;
     private boolean active;
 
-    /** percent: speed, 10 to 400; deadZone: the game's inner dead zone, 0 to 0.9 of full deflection. */
+    /** percent: speed, 10 to 400 (100: full speed); deadZone: the game's inner dead zone, 0 to 0.9 of full deflection. */
     public SwipeCamera(int percent, float deadZone) {
         this.percent = Math.max(10, Math.min(400, percent));
         this.deadZone = Math.max(0, Math.min(0.9f, deadZone));
@@ -52,10 +52,10 @@ public final class SwipeCamera {
      *  turns the camera (stop calling). */
     public boolean frame(long frameNs) {
         if (!active) return false;
-        if (lastNs < 0) { lastNs = frameNs; travelX = travelY = 0; return true; }
+        if (lastNs < 0) { lastNs = frameNs; return true; }   // the travel so far counts in the next frame
         long dt = Math.max(MIN_FRAME_NS, Math.min(MAX_FRAME_NS, frameNs - lastNs));
         lastNs = frameNs;
-        float full = FULL_UNITS_PER_S * unit * percent / 100f * dt / 1e9f;   // pixels this frame for full deflection
+        float full = FULL_UNITS_PER_S * unit * 100f / percent * dt / 1e9f;   // pixels this frame for full deflection
         float tx = travelX / full, ty = -travelY / full;
         travelX = travelY = 0;
         /* Half the new speed, half the last: touch events and frames do not line up. */

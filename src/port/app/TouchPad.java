@@ -56,7 +56,7 @@ public final class TouchPad extends View {
         public int alphaPercent = 100;
         /** CAMERA_STICK or CAMERA_SWIPE (touch_camera: "stick" or "swipe"). */
         public int camera = CAMERA_STICK;
-        /** Swipe camera speed, percent: 200 turns as far for half the finger travel. */
+        /** Swipe camera speed, percent of SwipeCamera's full speed: 50 needs twice the finger travel. */
         public int swipePercent = 100;
         /** The game's inner dead zone on the right stick, as a fraction of full deflection: a swipe starts just past
          *  it, so the slowest finger still turns the view. XInput's XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE by default. */
@@ -65,6 +65,9 @@ public final class TouchPad extends View {
         public int latch;
         /** Buttons that, held, turn the latch's double tap into two plain presses. */
         public int latchBlockedBy;
+        /** A quick tap that is not on a button (on the move stick's or the camera's side) clicks the mouse where it
+         *  lands, for games whose menus Host.gameState cannot tell from play. */
+        public boolean tapClicks;
 
         /** CAMERA_SWIPE for "swipe", else CAMERA_STICK. */
         public static int camera(String option) {
@@ -107,7 +110,8 @@ public final class TouchPad extends View {
     /** One finger: what it drives, where it started, the button under it and the XInput buttons it holds (two
      *  between a pair of face buttons or in a d-pad corner). plain: a latch button press that may start a double tap. */
     private static final class Touch {
-        int id = -1, kind, mask; Button button; boolean plain; float startX, startY, x, y, lastX, lastY;
+        int id = -1, kind, mask; Button button; boolean plain, moved; long downTime;
+        float startX, startY, downX, downY, x, y, lastX, lastY;
     }
     private static final int FACE = A | B | X | Y, DPAD = DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT;
     /** Face button pairs a finger presses together from the corner between them (B+Y, A+X...). */
@@ -124,6 +128,10 @@ public final class TouchPad extends View {
     private final android.graphics.Path path = new android.graphics.Path();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final int mode, camera, latch, latchBlockedBy;
+    private final boolean tapClicks;
+    /** Longest tap that clicks (Options.tapClicks), and how far it may move, in pad units. */
+    private static final long TAP_MS = 350;
+    private static final float TAP_SLOP = 8;
     private final Host host;
     private final SwipeCamera swipe;
     /** Swipe camera: the finger's travel since the last frame becomes the right stick's deflection each frame. */
@@ -183,6 +191,7 @@ public final class TouchPad extends View {
         camera = options.camera;
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
+        tapClicks = options.tapClicks;
         swipe = new SwipeCamera(options.swipePercent, options.swipeDeadZone);
         setAlpha(Math.max(10, Math.min(100, options.alphaPercent)) / 100f);
         for (int i = 0; i < touches.length; ++i) touches[i] = new Touch();
@@ -192,7 +201,29 @@ public final class TouchPad extends View {
     }
 
     public void start() { handler.removeCallbacks(poll); handler.post(poll); }
-    public void stop() { handler.removeCallbacks(poll); show(false); menu = false; menuCancel(); }
+    public void stop() {
+        handler.removeCallbacks(poll);
+        show(false);
+        menu = false;
+        menuCancel();
+        Choreographer.getInstance().removeFrameCallback(swipeFrame);
+        swipeScheduled = false;
+    }
+
+    /** The pad is on screen (its buttons, or only the hide/show button) and takes the touches. */
+    public boolean showing() { return shown; }
+
+    /** The pad drives controller 0: shown and not hidden by hand. */
+    public boolean isActive() { return shown && !userHidden; }
+
+    /** For a game that routes touches itself while the pad is not showing: a finger landed. In "auto" with a
+     *  controller in use the pad comes back and the touch is spent on that (true); otherwise false. */
+    public boolean wake() {
+        if (mode != MODE_AUTO || !padInUse) return false;
+        padInUse = false;
+        pollState();
+        return true;
+    }
     /** A controller was used (the game's gamepad input): the pad hides at once. */
     public void padUsed(int deviceId) {
         padDevice = deviceId;
@@ -376,7 +407,8 @@ public final class TouchPad extends View {
             Touch t = touch(-1);
             if (t == null) break;
             float x = event.getX(index), y = event.getY(index);
-            t.id = event.getPointerId(index); t.startX = t.x = t.lastX = x; t.startY = t.y = t.lastY = y;
+            t.id = event.getPointerId(index); t.startX = t.downX = t.x = t.lastX = x; t.startY = t.downY = t.y = t.lastY = y;
+            t.moved = false; t.downTime = event.getEventTime();
             Button b = buttonAt(x, y, false);
             int chord = b == null ? chordAt(x, y) : 0;
             if (b != null || chord != 0) {
@@ -405,6 +437,7 @@ public final class TouchPad extends View {
                 Touch t = touch(event.getPointerId(i));
                 if (t == null) continue;
                 t.x = event.getX(i); t.y = event.getY(i);
+                if (Math.hypot(t.x - t.downX, t.y - t.downY) > TAP_SLOP * unit) t.moved = true;
                 if (t.kind == KIND_STICK) {
                     float dx = (t.x - stickX) / stickRadius, dy = (t.y - stickY) / stickRadius, len = (float) Math.hypot(dx, dy);
                     /* Past the rim the stick follows the thumb, so turning back answers at once. */
@@ -440,6 +473,13 @@ public final class TouchPad extends View {
                 if (t.kind == KIND_STICK) moveX = moveY = 0;
                 else if (t.kind == KIND_LOOK) { lookX = lookY = 0; if (camera == CAMERA_SWIPE && !looking(t)) swipe.release(); }
                 if (t.plain && latch != 0 && t.mask == latch) latchUpTime = android.os.SystemClock.uptimeMillis();
+                /* Options.tapClicks: a quick tap off the buttons clicks where it landed. */
+                if (tapClicks && (t.kind == KIND_STICK || t.kind == KIND_LOOK) && !t.moved
+                    && event.getEventTime() - t.downTime < TAP_MS && getWidth() > 0 && getHeight() > 0) {
+                    host.pointer(t.downX / getWidth(), t.downY / getHeight());
+                    host.mouseButton(true);
+                    host.mouseButton(false);
+                }
                 t.id = -1; t.button = null; t.mask = 0;
             }
             break;
