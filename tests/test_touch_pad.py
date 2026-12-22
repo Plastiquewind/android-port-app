@@ -1,0 +1,269 @@
+"""HOST-check the touch pad's camera finger (src/port/app/TouchPad.java) in play and in a minigame that wants the
+right stick held (PORT_STATE_MINIGAME), with the stick and the swipe camera. The real TouchPad and SwipeCamera run
+on a PC against small stand-ins for the Android classes they use, javac --release 8. No device."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# The parts of Android that TouchPad touches: enough to compile, and to drive frames, polls and touches by hand.
+STUBS = {
+    'android/content/Context.java': 'package android.content; public class Context {}',
+    'android/graphics/Typeface.java': '''package android.graphics; public class Typeface {
+        public static final Typeface DEFAULT = null; public static final int BOLD = 1;
+        public static Typeface create(Typeface t, int s) { return null; } }''',
+    'android/graphics/RectF.java': '''package android.graphics; public class RectF {
+        public void set(float l, float t, float r, float b) {} }''',
+    'android/graphics/Path.java': '''package android.graphics; public class Path {
+        public void reset() {} public void moveTo(float x, float y) {} public void lineTo(float x, float y) {} }''',
+    'android/graphics/Paint.java': '''package android.graphics; public class Paint {
+        public static final int ANTI_ALIAS_FLAG = 1; public Paint(int f) {}
+        public enum Style { FILL, STROKE } public enum Align { CENTER } public enum Cap { ROUND, BUTT }
+        public enum Join { ROUND, MITER }
+        public void setStyle(Style s) {} public void setColor(int c) {} public void setStrokeWidth(float w) {}
+        public void setStrokeCap(Cap c) {} public void setStrokeJoin(Join j) {} public void setTextSize(float s) {}
+        public Typeface setTypeface(Typeface t) { return t; } public void setTextAlign(Align a) {} }''',
+    'android/graphics/Canvas.java': '''package android.graphics; public class Canvas {
+        public final java.util.List<float[]> circles = new java.util.ArrayList<>();
+        public void drawCircle(float x, float y, float r, Paint p) { circles.add(new float[]{x, y, r}); }
+        public void drawRoundRect(RectF r, float x, float y, Paint p) {} public void drawPath(Path q, Paint p) {}
+        public void drawText(String s, float x, float y, Paint p) {} }''',
+    'android/os/Looper.java': '''package android.os; public class Looper {
+        public static Looper getMainLooper() { return null; } }''',
+    'android/os/SystemClock.java': '''package android.os; public class SystemClock {
+        public static long uptimeMillis() { return 0; } }''',
+    'android/os/Handler.java': '''package android.os; public class Handler {
+        public static Runnable delayed; public Handler(Looper l) {}
+        public boolean post(Runnable r) { r.run(); return true; }
+        public boolean postDelayed(Runnable r, long ms) { delayed = r; return true; }
+        public void removeCallbacks(Runnable r) { if (delayed == r) delayed = null; }
+        public boolean hasCallbacks(Runnable r) { return false; } }''',
+    'android/view/Choreographer.java': '''package android.view; public class Choreographer {
+        public interface FrameCallback { void doFrame(long ns); }
+        private static final Choreographer ONE = new Choreographer();
+        public static final java.util.List<FrameCallback> posted = new java.util.ArrayList<>();
+        public static Choreographer getInstance() { return ONE; }
+        public void postFrameCallback(FrameCallback c) { posted.add(c); }
+        public void removeFrameCallback(FrameCallback c) { posted.removeIf(o -> o == c); } }''',
+    'android/view/HapticFeedbackConstants.java': '''package android.view; public class HapticFeedbackConstants {
+        public static final int LONG_PRESS = 0, VIRTUAL_KEY = 1; }''',
+    'android/view/InputDevice.java': '''package android.view; public class InputDevice {
+        public static InputDevice getDevice(int id) { return null; } }''',
+    'android/view/MotionEvent.java': '''package android.view; public class MotionEvent {
+        public static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3,
+            ACTION_POINTER_DOWN = 5, ACTION_POINTER_UP = 6;
+        final int action, index; final float[][] fingers;   // {id, x, y} each
+        public MotionEvent(int action, int index, float[]... fingers) { this.action = action; this.index = index; this.fingers = fingers; }
+        public int getActionMasked() { return action; } public int getActionIndex() { return index; }
+        public int getPointerCount() { return fingers.length; } public int getPointerId(int i) { return (int) fingers[i][0]; }
+        public int findPointerIndex(int id) { for (int i = 0; i < fingers.length; ++i) if (fingers[i][0] == id) return i; return -1; }
+        public float getX(int i) { return fingers[i][1]; } public float getY(int i) { return fingers[i][2]; }
+        public long getEventTime() { return 0; } }''',
+    'android/view/View.java': '''package android.view; public class View {
+        public View(android.content.Context c) {} public int getWidth() { return 800; } public int getHeight() { return 400; }
+        public void setAlpha(float a) {} public void setHapticFeedbackEnabled(boolean b) {} public void invalidate() {}
+        public boolean performHapticFeedback(int k) { return true; }
+        protected void onSizeChanged(int w, int h, int ow, int oh) {} protected void onDraw(android.graphics.Canvas c) {}
+        public boolean onTouchEvent(MotionEvent e) { return false; } public boolean hasOverlappingRendering() { return true; } }''',
+    'port/app/Gamepads.java': '''package port.app; final class Gamepads {
+        static int fullGamepadId() { return -1; } static boolean fullGamepad(android.view.InputDevice d) { return false; } }''',
+}
+
+CHECK = r'''
+package port.app;
+import android.graphics.Canvas;
+import android.os.Handler;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+public class TouchPadCheck implements TouchPad.Host {
+    static final int PLAY = 1, MENU = 32, MINIGAME = 128;
+    /* The view is 800 x 400, so a pad unit is one pixel and the stick's radius 52; (450, 200) is camera side, no button. */
+    static final float X = 450, Y = 200, R = 52;
+    int state = PLAY, lx, rx, ry, looks; boolean mouseLike;
+    long ns = 1_000_000_000L; float x, y;
+    final TouchPad pad;
+    TouchPadCheck(int camera) {
+        TouchPad.Options o = new TouchPad.Options(); o.camera = camera;
+        Choreographer.posted.clear(); Handler.delayed = null;
+        pad = new TouchPad(null, this, o); pad.onSizeChanged(800, 400, 0, 0); pad.start();
+        check(pad.showing(), "shown in play");
+    }
+    public int gameState() { return state; }
+    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { this.lx = lx; this.rx = rx; this.ry = ry; }
+    public void pointer(float x, float y) {} public void mouseButton(boolean d) {} public void mouseWheel(int d) {}
+    public boolean look(float dx, float dy, long t) { ++looks; return mouseLike; }
+
+    static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
+    void near(float want, int got, String what) { check(Math.abs(want - got / 32767f) < 0.01f, what + ": " + got / 32767f + ", want " + want); }
+    void set(int s) { state = s; Runnable r = Handler.delayed; Handler.delayed = null; r.run(); }
+    static float[] finger(int id, float x, float y) { return new float[]{id, x, y}; }
+    void event(int action, int index, float[]... fingers) { pad.onTouchEvent(new MotionEvent(action, index, fingers)); }
+    void down(float x, float y) { this.x = x; this.y = y; event(MotionEvent.ACTION_DOWN, 0, finger(7, x, y)); }
+    void move(float dx, float dy) { x += dx; y += dy; event(MotionEvent.ACTION_MOVE, 0, finger(7, x, y)); }
+    void up() { event(MotionEvent.ACTION_UP, 0, finger(7, x, y)); }
+    void frames(int n) {
+        while (n-- > 0) {
+            check(Choreographer.posted.size() <= 1, "one frame callback at a time");
+            ns += 16_666_667L;
+            if (!Choreographer.posted.isEmpty()) Choreographer.posted.remove(0).doFrame(ns);
+        }
+    }
+    void swipe(int n) { while (n-- > 0) { move(2, 0); frames(1); } }
+    /* The camera stick's base circle, drawn at (x, y). */
+    boolean drawn(float x, float y) {
+        Canvas c = new Canvas(); pad.onDraw(c);
+        for (float[] k : c.circles) if (Math.abs(k[0] - x) < 0.5f && Math.abs(k[1] - y) < 0.5f && Math.abs(k[2] - R) < 0.5f) return true;
+        return false;
+    }
+
+    /* A held stick: keeps its tilt while the finger rests, centres when it lifts. */
+    static void heldStick(int camera) {
+        TouchPadCheck c = new TouchPadCheck(camera);
+        c.set(PLAY | MINIGAME);
+        c.down(X, Y); c.move(R / 2, -R / 4); c.frames(30);
+        c.near(0.5f, c.rx, "held right"); c.near(0.25f, c.ry, "held up");
+        check(c.drawn(X, Y), "the held stick is drawn where the finger landed");
+        check(c.looks == 0, "Host.look is not asked");
+        c.up(); c.frames(5);
+        check(c.rx == 0 && c.ry == 0, "lifting centres");
+    }
+    /* Swipes in play: deflected while the finger moves, centred when it rests, no stick drawn. */
+    static void swipeInPlay() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE);
+        c.down(X, Y); c.frames(1); c.swipe(10);
+        check(c.rx > 8689, "a swipe turns past the dead zone: " + c.rx);
+        check(!c.drawn(X, Y), "no stick drawn");
+        c.frames(12);
+        check(c.rx == 0, "a resting finger stops: " + c.rx);
+        c.up(); c.frames(2);
+        check(Choreographer.posted.isEmpty(), "no frames after lifting");
+    }
+    /* The minigame starts and ends under a finger that stays down. */
+    static void switchesUnderFinger() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE);
+        c.down(X, Y); c.frames(1); c.swipe(10);
+        float at = c.x;
+        c.set(PLAY | MINIGAME);
+        check(c.rx == 0 && c.ry == 0, "entering centres the stick");
+        c.frames(3); check(c.rx == 0 && Choreographer.posted.isEmpty(), "the swipe stops");
+        c.move(R / 2, 0); c.frames(20);
+        c.near(0.5f, c.rx, "the tilt counts from where the finger was"); check(c.drawn(at, Y), "drawn there");
+        c.set(PLAY);
+        check(c.rx == 0 && c.ry == 0, "leaving leaves no tilt");
+        c.frames(3); check(c.rx == 0, "a resting finger does not turn after it");
+        c.swipe(10); check(c.rx > 8689, "the same finger swipes again: " + c.rx);
+        c.up(); c.frames(2); check(c.rx == 0, "lifting centres");
+    }
+    /* In and out between two frames: one frame callback, and swiping goes on. */
+    static void quickSwitch() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE);
+        c.down(X, Y); c.frames(1); c.swipe(5);
+        c.set(PLAY | MINIGAME); c.set(PLAY); c.frames(1); c.swipe(10);
+        check(c.rx > 8689, "swipes after a quick switch: " + c.rx);
+    }
+    /* The left thumb keeps the move stick while the minigame starts and ends, and the camera finger holds beside it. */
+    static void twoThumbs() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE);
+        float mx = 200, my = 330;
+        c.event(MotionEvent.ACTION_DOWN, 0, finger(1, mx, my));
+        c.event(MotionEvent.ACTION_POINTER_DOWN, 1, finger(1, mx, my), finger(2, X, Y));
+        c.event(MotionEvent.ACTION_MOVE, 0, finger(1, mx + R / 2, my), finger(2, X, Y));
+        c.near(0.5f, c.lx, "walking");
+        c.set(PLAY | MINIGAME);
+        c.near(0.5f, c.lx, "the move stick stays");
+        c.event(MotionEvent.ACTION_MOVE, 0, finger(1, mx + R / 2, my), finger(2, X - R / 2, Y)); c.frames(20);
+        c.near(0.5f, c.lx, "left held"); c.near(-0.5f, c.rx, "right held");
+        c.event(MotionEvent.ACTION_POINTER_UP, 1, finger(1, mx + R / 2, my), finger(2, X - R / 2, Y));
+        c.near(0.5f, c.lx, "left still held"); check(c.rx == 0, "right centred");
+        c.set(PLAY); c.near(0.5f, c.lx, "and after the minigame");
+    }
+    /* The stick camera takes no notice of the state: a held tilt stays across it. */
+    static void stickUnchanged() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_STICK);
+        c.down(X, Y); c.move(R / 2, 0); c.near(0.5f, c.rx, "stick in play");
+        c.set(PLAY | MINIGAME); c.near(0.5f, c.rx, "stick into a minigame");
+        c.set(PLAY); c.near(0.5f, c.rx, "stick out of it");
+        c.up(); check(c.rx == 0, "lifting centres");
+    }
+    /* A game that turns by mouse-like deltas (Host.look) gets them in play, not in a minigame. */
+    static void mouseLikeGame() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE); c.mouseLike = true;
+        c.down(X, Y); c.frames(1); c.swipe(5);
+        check(c.looks == 5 && c.rx == 0, "deltas in play");
+        c.set(PLAY | MINIGAME); c.move(R / 2, 0);
+        check(c.looks == 5, "none in a minigame"); c.near(0.5f, c.rx, "the stick there");
+    }
+    /* A menu over a minigame lets go of everything, as before. */
+    static void menuReleases() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_SWIPE);
+        c.set(PLAY | MINIGAME); c.down(X, Y); c.move(R / 2, 0); c.set(MENU);
+        check(c.rx == 0 && !c.pad.showing(), "a menu releases and hides the pad");
+        c.set(PLAY); c.frames(3); check(c.rx == 0, "and nothing comes back");
+    }
+    public static void main(String[] args) {
+        switch (args[0]) {
+        case "held": heldStick(TouchPad.CAMERA_SWIPE); heldStick(TouchPad.CAMERA_STICK); break;
+        case "play": swipeInPlay(); break;
+        case "switch": switchesUnderFinger(); quickSwitch(); break;
+        case "thumbs": twoThumbs(); break;
+        case "stick": stickUnchanged(); break;
+        case "look": mouseLikeGame(); break;
+        case "menu": menuReleases(); break;
+        default: throw new AssertionError(args[0]);
+        }
+    }
+}
+'''
+
+
+class TouchPadTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory(prefix='port-touch-pad-')
+        cls.addClassCleanup(temporary.cleanup)
+        cls.folder = Path(temporary.name)
+        java = Path(os.environ['JAVA_HOME']) / 'bin'
+        sources = [ROOT / 'src/port/app/TouchPad.java', ROOT / 'src/port/app/SwipeCamera.java']
+        for name, text in {**STUBS, 'port/app/TouchPadCheck.java': CHECK}.items():
+            path = cls.folder / 'src' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+            sources.append(path)
+        result = subprocess.run([java / 'javac.exe', '--release', '8', '-encoding', 'UTF-8', '-d', cls.folder / 'out',
+                                 *sources], capture_output=True)
+        if result.returncode:
+            raise AssertionError(result.stderr.decode('utf-8', 'replace'))
+        cls.java = java / 'java.exe'
+
+    def check(self, name):
+        result = subprocess.run([self.java, '-cp', self.folder / 'out', 'port.app.TouchPadCheck', name],
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+
+    def test_minigame_holds_the_stick_with_either_camera(self):
+        self.check('held')
+
+    def test_swipes_in_play(self):
+        self.check('play')
+
+    def test_minigame_starts_and_ends_under_a_finger(self):
+        self.check('switch')
+
+    def test_both_thumbs_in_a_minigame(self):
+        self.check('thumbs')
+
+    def test_stick_camera_ignores_the_minigame(self):
+        self.check('stick')
+
+    def test_mouse_like_deltas_only_in_play(self):
+        self.check('look')
+
+    def test_menu_releases_the_stick(self):
+        self.check('menu')
+
+
+if __name__ == '__main__':
+    unittest.main()

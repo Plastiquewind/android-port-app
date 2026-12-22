@@ -11,7 +11,7 @@ game's repository; the game passes the pad its JNI through `TouchPad.Host` and i
 The game's build (`ext/android-port-build/tools/build_apk.py`) compiles `src/` with the game's Java.
 
 ```powershell
-python -m unittest tests.test_crash_report tests.test_fps_counter tests.test_swipe_camera
+python -m unittest tests.test_crash_report tests.test_fps_counter tests.test_swipe_camera tests.test_touch_pad
 ```
 
 ## Rules specific to this repository

@@ -26,9 +26,11 @@ import android.view.View;
  *
  *  Left side: a floating move stick where the thumb lands. Right side: the camera, by Options.camera: CAMERA_STICK
  *  a floating right stick where the finger lands, CAMERA_SWIPE the right stick deflected by how fast the finger
- *  moves (SwipeCamera), so the view turns with the finger and stops when it rests. The face buttons, triggers,
- *  bumpers, d-pad, Start/Back and the stick clicks are buttons. A finger may slide between the face buttons; one
- *  in a corner between two face buttons presses both where it lands, one in a d-pad corner its two directions.
+ *  moves (SwipeCamera), so the view turns with the finger and stops when it rests. While Host.gameState has
+ *  PORT_STATE_MINIGAME (a minigame or screen that wants the stick held at an angle) the camera finger is a floating
+ *  right stick with either camera. The face buttons, triggers, bumpers, d-pad, Start/Back and the stick clicks are
+ *  buttons. A finger may slide between the face buttons; one in a corner between two face buttons presses both
+ *  where it lands, one in a d-pad corner its two directions.
  *  Options.latch (off by default) names a button a double tap keeps held until its next tap, unless
  *  Options.latchBlockedBy is held. */
 public final class TouchPad extends View {
@@ -47,7 +49,7 @@ public final class TouchPad extends View {
         /** In swipe mode, a look finger's movement in pixels since its last sample (y down positive) at the event's
             time in ms, for a game that turns the camera by mouse-like deltas: true takes the movement, and the right
             stick stays centred. A stick has a top speed, a mouse-like turn has none. The default returns false: the
-            swipe drives the right stick. */
+            swipe drives the right stick. Not asked during PORT_STATE_MINIGAME, where the finger holds the stick. */
         default boolean look(float dx, float dy, long timeMs) { return false; }
     }
 
@@ -84,7 +86,7 @@ public final class TouchPad extends View {
         LTHUMB = 0x40, RTHUMB = 0x80, LB = 0x100, RB = 0x200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
     /** Pseudo masks for the triggers, which XInput reports as axes. */
     public static final int LT = 0x10000, RT = 0x20000;
-    private static final int STATE_MENU = 32, STATE_PAUSED = 64;
+    private static final int STATE_MENU = 32, STATE_PAUSED = 64, STATE_MINIGAME = 128;
     private static final int KIND_STICK = 1, KIND_LOOK = 2, KIND_BUTTON = 3, KIND_TOGGLE = 4;
 
     private static final class Button {
@@ -150,6 +152,8 @@ public final class TouchPad extends View {
     private boolean swipeScheduled;
     private float unit = 2.7f, stickRadius, stickHomeX, stickHomeY, stickSplit;
     private boolean shown, menu;
+    /** PORT_STATE_MINIGAME: the camera finger holds the right stick, in swipe mode too. */
+    private boolean minigame;
     /** A controller is in use, and its device. A real gamepad (Gamepads.fullGamepad: A/B buttons and a
      *  stick, like a handheld's built-in pad) counts from the start and when it is connected. Some phones have
      *  built-in devices that only report a joystick or gamepad source: those count once they are used. A touch
@@ -255,9 +259,29 @@ public final class TouchPad extends View {
                menu has no sticks and play no mouse. */
             if (shown) { releaseAll(); send(); }
         }
+        setMinigame(state > 0 && (state & STATE_MINIGAME) != 0);
         /* No pad while a controller is in use, nor in the menus (touch clicks their items there) unless the
            player asked for it always. */
         show(mode != MODE_HIDDEN && (mode == MODE_ALWAYS || (!padInUse && !inMenu)));
+    }
+
+    /** The camera finger swipes: CAMERA_SWIPE, except in a minigame that wants the stick held. */
+    private boolean swiping() { return camera == CAMERA_SWIPE && !minigame; }
+
+    /** A minigame started or ended. In swipe mode a finger already on the camera goes on as the other kind from
+     *  where it is now, with the stick centred: no jump, and no tilt left behind. */
+    private void setMinigame(boolean on) {
+        if (on == minigame) return;
+        minigame = on;
+        if (camera != CAMERA_SWIPE) return;
+        boolean held = false;
+        for (Touch t : touches) if (t.id >= 0 && t.kind == KIND_LOOK) { t.startX = t.x; t.startY = t.y; held = true; }
+        if (!held) return;
+        lookX = lookY = 0;
+        if (on) swipe.release();
+        else { swipe.begin(); scheduleSwipe(); }
+        send();
+        invalidate();
     }
 
     private void show(boolean visible) {
@@ -432,7 +456,7 @@ public final class TouchPad extends View {
                 t.kind = KIND_STICK; stickX = x; stickY = y; moveX = moveY = 0;
             } else {
                 t.kind = KIND_LOOK;
-                if (camera == CAMERA_SWIPE) { swipe.begin(); scheduleSwipe(); }
+                if (swiping()) { swipe.begin(); scheduleSwipe(); }
             }
             break;
         }
@@ -447,7 +471,7 @@ public final class TouchPad extends View {
                     /* Past the rim the stick follows the thumb, so turning back answers at once. */
                     if (len > 1) { stickX += (dx - dx / len) * stickRadius; stickY += (dy - dy / len) * stickRadius; dx /= len; dy /= len; }
                     moveX = dx; moveY = -dy;
-                } else if (t.kind == KIND_LOOK && camera == CAMERA_SWIPE) {
+                } else if (t.kind == KIND_LOOK && swiping()) {
                     if (!host.look(t.x - t.lastX, t.y - t.lastY, event.getEventTime()))
                         swipe.move(t.x - t.lastX, t.y - t.lastY);
                 } else if (t.kind == KIND_LOOK) {
@@ -476,7 +500,7 @@ public final class TouchPad extends View {
             Touch t = touch(event.getPointerId(index));
             if (t != null) {
                 if (t.kind == KIND_STICK) moveX = moveY = 0;
-                else if (t.kind == KIND_LOOK) { lookX = lookY = 0; if (camera == CAMERA_SWIPE && !looking(t)) swipe.release(); }
+                else if (t.kind == KIND_LOOK) { lookX = lookY = 0; if (swiping() && !looking(t)) swipe.release(); }
                 if (t.plain && latch != 0 && t.mask == latch) latchUpTime = android.os.SystemClock.uptimeMillis();
                 /* Options.tapClicks: a quick tap off the buttons clicks where it landed. */
                 if (tapClicks && (t.kind == KIND_STICK || t.kind == KIND_LOOK) && !t.moved
@@ -635,7 +659,7 @@ public final class TouchPad extends View {
         paint.setStyle(Paint.Style.FILL); paint.setColor(stickHeld ? 0xA0FFFFFF : 0x50FFFFFF);
         canvas.drawCircle(cx + moveX * stickRadius, cy - moveY * stickRadius, stickRadius * 0.45f, paint);
         for (Touch t : touches) {
-            if (t.id < 0 || t.kind != KIND_LOOK || camera == CAMERA_SWIPE) continue;
+            if (t.id < 0 || t.kind != KIND_LOOK || swiping()) continue;
             paint.setStyle(Paint.Style.FILL); paint.setColor(0x40FFFFFF);
             canvas.drawCircle(t.startX, t.startY, stickRadius, paint);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit); paint.setColor(0x60FFFFFF);
