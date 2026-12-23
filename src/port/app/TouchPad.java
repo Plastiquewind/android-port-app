@@ -3,6 +3,7 @@ package port.app;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Handler;
@@ -11,6 +12,9 @@ import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /** An on-screen Xbox 360 pad: XInput controller 0 through Host.pad (the host's touch_pad.c merges it into
  *  controller 0). Shown unless a controller is in use (a real gamepad attached, or any controller pressed or moved
@@ -22,7 +26,7 @@ import android.view.View;
  *  Options.mode is the launcher's touch_controls value: "auto" (the above), "visible" or "always" (shown with a
  *  controller too, and in the menus, where its buttons press, the move stick works from its home circle and any
  *  other finger works the mouse) or "hidden" (never shown; the menus still take touches). Options.alphaPercent
- *  sets its opacity.
+ *  sets its opacity, and Options.layouts keeps the player's own places and sizes (PadLayout).
  *
  *  Left side: a floating move stick where the thumb lands. Right side: the camera, by Options.camera: CAMERA_STICK
  *  a floating right stick where the finger lands, CAMERA_SWIPE the right stick deflected by how fast the finger
@@ -73,6 +77,8 @@ public final class TouchPad extends View {
         /** A quick tap that is not on a button (on the move stick's or the camera's side) clicks the mouse where it
          *  lands, for games whose menus Host.gameState cannot tell from play. */
         public boolean tapClicks;
+        /** The player's own layouts of the pad (OverlayMenu's editor changes them); null: the default one. */
+        public PadLayouts layouts;
 
         /** CAMERA_SWIPE for "swipe", else CAMERA_STICK. */
         public static int camera(String option) {
@@ -91,9 +97,14 @@ public final class TouchPad extends View {
 
     private static final class Button {
         final int mask; final String label; final int color; final boolean round, face;
+        final int item;     // its place in PadLayout
         float x, y, w, h;   // centre and size in pixels
+        float scale = 1;
         Button(int mask, String label, int color, boolean round, boolean face) {
             this.mask = mask; this.label = label; this.color = color; this.round = round; this.face = face;
+            item = face ? PadLayout.FACE : (mask & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT)) != 0 ? PadLayout.DPAD
+                : mask == LT ? PadLayout.LT : mask == LB ? PadLayout.LB : mask == RT ? PadLayout.RT : mask == RB ? PadLayout.RB
+                : mask == BACK ? PadLayout.BACK : mask == START ? PadLayout.START : mask == LTHUMB ? PadLayout.LS : PadLayout.RS;
         }
         boolean hit(float px, float py, float slop) {
             if (round) { float dx = px - x, dy = py - y, r = w / 2 + slop; return dx * dx + dy * dy <= r * r; }
@@ -150,7 +161,13 @@ public final class TouchPad extends View {
         }
     };
     private boolean swipeScheduled;
-    private float unit = 2.7f, stickRadius, stickHomeX, stickHomeY, stickSplit;
+    private PadLayouts layouts;
+    private PadLayout layout = new PadLayout();
+    private float[][] cutouts = {};
+    /** The layout editor shows the whole pad, what is hidden faintly, over the dimmed game. */
+    private boolean editing, faint;
+    private int alphaPercent;
+    private float unit = 2.7f, stickRadius, lookRadius, stickHomeX, stickHomeY, stickSplit;
     private boolean shown, menu;
     /** PORT_STATE_MINIGAME: the camera finger holds the right stick, in swipe mode too. */
     private boolean minigame;
@@ -209,7 +226,9 @@ public final class TouchPad extends View {
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
         tapClicks = options.tapClicks;
-        setAlpha(Math.max(10, Math.min(100, options.alphaPercent)) / 100f);
+        alphaPercent = Math.max(10, Math.min(100, options.alphaPercent));
+        layouts = options.layouts;
+        setAlpha((editing ? Math.max(70, alphaPercent) : alphaPercent) / 100f);
     }
 
     /** New settings while the game runs, all but swipeDeadZone: whatever the fingers held lets go. */
@@ -219,6 +238,7 @@ public final class TouchPad extends View {
         menuCancel();
         read(options);
         if (running) pollState();
+        if (layouts != null && !editing && getWidth() > 0) { layout = layouts.get(getWidth(), getHeight()); placeAll(getWidth(), getHeight()); }
         invalidate();
     }
 
@@ -229,9 +249,9 @@ public final class TouchPad extends View {
     public boolean free(int left, int top, int right, int bottom) {
         float slop = 6 * unit, dx = stickHomeX - Math.max(left, Math.min(right, stickHomeX)),
             dy = stickHomeY - Math.max(top, Math.min(bottom, stickHomeY));
-        if (Math.hypot(dx, dy) < stickRadius + slop) return false;
+        if (!layout.hidden(PadLayout.STICK) && Math.hypot(dx, dy) < stickRadius + slop) return false;
         for (Button b : buttons)
-            if (b.x + b.w / 2 + slop > left && b.x - b.w / 2 - slop < right
+            if (!layout.hidden(b.item) && b.x + b.w / 2 + slop > left && b.x - b.w / 2 - slop < right
                 && b.y + b.h / 2 + slop > top && b.y - b.h / 2 - slop < bottom) return false;
         return true;
     }
@@ -334,22 +354,83 @@ public final class TouchPad extends View {
         unit = Math.min(w, h) / 400f;
         float u = unit;
         swipe.setUnit(u);
-        stickRadius = 52 * u; stickHomeX = 115 * u; stickHomeY = h - 110 * u; stickSplit = w * 0.42f;
-        float fx = w - 100 * u, fy = h - 110 * u, gap = 52 * u, face = 50 * u;
-        place(A, fx, fy + gap, face, face); place(B, fx + gap, fy, face, face);
-        place(X, fx - gap, fy, face, face); place(Y, fx, fy - gap, face, face);
-        faceX = fx; faceY = fy; faceStep = gap; faceSize = face;
-        place(RT, w - 60 * u, 50 * u, 80 * u, 44 * u); place(RB, w - 155 * u, 44 * u, 80 * u, 32 * u);
-        place(LT, 60 * u, 50 * u, 80 * u, 44 * u); place(LB, 155 * u, 44 * u, 80 * u, 32 * u);
-        float dx = 80 * u, dy = 165 * u, d = 34 * u;
-        place(DPAD_UP, dx, dy - d, d, d); place(DPAD_DOWN, dx, dy + d, d, d);
-        place(DPAD_LEFT, dx - d, dy, d, d); place(DPAD_RIGHT, dx + d, dy, d, d);
-        dpadX = dx; dpadY = dy; dpadStep = d;
-        place(BACK, w / 2f - 50 * u, 24 * u, 70 * u, 26 * u); place(START, w / 2f + 50 * u, 24 * u, 70 * u, 26 * u);
-        place(LTHUMB, 235 * u, h - 40 * u, 36 * u, 36 * u); place(RTHUMB, w - 230 * u, h - 40 * u, 36 * u, 36 * u);
+        if (layouts != null && !editing) layout = layouts.get(w, h);
+        placeAll(w, h);
         // Between LS and RS, on the bottom edge: below the game's subtitles.
         toggleX = w / 2f; toggleY = h - 13 * u; toggleW = 40 * u; toggleH = 18 * u;
     }
+
+    /** Puts everything where the layout has it. */
+    private void placeAll(int w, int h) {
+        float u = unit;
+        lookRadius = 52 * u;
+        float[] at = spot(PadLayout.STICK, w, h);
+        stickRadius = at[2]; stickHomeX = at[0]; stickHomeY = at[1]; stickSplit = w * (layout.split() / 100f);
+        at = spot(PadLayout.FACE, w, h);
+        float s = layout.size(PadLayout.FACE) / 100f, gap = 52 * u * s, face = 50 * u * s;
+        faceX = at[0]; faceY = at[1]; faceStep = gap; faceSize = face;
+        place(A, faceX, faceY + gap, face, face); place(B, faceX + gap, faceY, face, face);
+        place(X, faceX - gap, faceY, face, face); place(Y, faceX, faceY - gap, face, face);
+        at = spot(PadLayout.DPAD, w, h);
+        float d = 34 * u * layout.size(PadLayout.DPAD) / 100f;
+        dpadX = at[0]; dpadY = at[1]; dpadStep = d;
+        place(DPAD_UP, dpadX, dpadY - d, d, d); place(DPAD_DOWN, dpadX, dpadY + d, d, d);
+        place(DPAD_LEFT, dpadX - d, dpadY, d, d); place(DPAD_RIGHT, dpadX + d, dpadY, d, d);
+        for (Button b : buttons) {
+            b.scale = layout.size(b.item) / 100f;
+            if (b.item == PadLayout.FACE || b.item == PadLayout.DPAD) continue;
+            at = spot(b.item, w, h);
+            place(b.mask, at[0], at[1], at[2] * 2, at[3] * 2);
+        }
+    }
+
+    private float[] spot(int item, int w, int h) { return layout.place(item, w, h, cutouts); }
+
+    /** An edited layout keeps off the screen's cutouts. */
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        List<Rect> rects = insets.getDisplayCutout() != null ? insets.getDisplayCutout().getBoundingRects() : new ArrayList<>();
+        cutouts = new float[rects.size()][];
+        for (int i = 0; i < cutouts.length; ++i) {
+            Rect r = rects.get(i);
+            cutouts[i] = new float[]{r.left, r.top, r.right, r.bottom};
+        }
+        if (getWidth() > 0) { placeAll(getWidth(), getHeight()); invalidate(); }
+        return insets;
+    }
+
+    // ------------------------------------------------------------------ the layout editor (PadEditor)
+
+    /** Whether the player may change the layout: the port gave a place to keep it. */
+    boolean editable() { return layouts != null; }
+
+    /** Shows the pad for the editor, on a copy of its layout that is changed in place; edited() after each change. */
+    PadLayout edit() {
+        editing = true;
+        layout = layout.copy();
+        setAlpha(Math.max(70, alphaPercent) / 100f);
+        edited();
+        return layout;
+    }
+
+    void edited() { placeAll(getWidth(), getHeight()); invalidate(); }
+
+    /** Ends the editor: keeps the layout for this and later starts, or goes back to the kept one. */
+    void endEdit(boolean keep) {
+        editing = false;
+        setAlpha(alphaPercent / 100f);
+        if (keep) layouts.put(getWidth(), getHeight(), layout);
+        else layout = layouts.get(getWidth(), getHeight());
+        edited();
+    }
+
+    float[] spot(int item) { return spot(item, getWidth(), getHeight()); }
+
+    void move(int item, float x, float y) { layout.move(item, x, y, getWidth(), getHeight(), cutouts); edited(); }
+
+    /** The default layout, in the editor. */
+    PadLayout resetEdit() { layout = new PadLayout(); edited(); return layout; }
+
+    // ------------------------------------------------------------------ touches
 
     private boolean toggleHit(float x, float y) {
         return Math.abs(x - toggleX) <= toggleW / 2 + 8 * unit && Math.abs(y - toggleY) <= toggleH / 2 + 8 * unit;   // a finger's slop
@@ -383,7 +464,10 @@ public final class TouchPad extends View {
     }
 
     private Button buttonAt(float x, float y, boolean faceOnly) {
-        for (Button b : buttons) if ((!faceOnly || b.face) && b.hit(x, y, faceOnly ? 0 : 6 * unit)) return b;
+        /* A player may put buttons side by side: the one under the finger, before a neighbour's slop. */
+        if (!layout.isDefault())
+            for (Button b : buttons) if (!layout.hidden(b.item) && (!faceOnly || b.face) && b.hit(x, y, 0)) return b;
+        for (Button b : buttons) if (!layout.hidden(b.item) && (!faceOnly || b.face) && b.hit(x, y, faceOnly ? 0 : 6 * unit)) return b;
         return null;
     }
 
@@ -396,11 +480,16 @@ public final class TouchPad extends View {
      *  either (between two arms, outside the middle) presses the two arms beside it: up+left, B+Y... 0 elsewhere. */
     private int chordAt(float x, float y) {
         int corner = corner(x - dpadX, y - dpadY, dpadStep / 2, dpadStep * 1.5f + 6 * unit);
-        if (corner >= 0) return (corner & 1) != 0 ? ((corner & 2) != 0 ? DPAD_RIGHT | DPAD_DOWN : DPAD_RIGHT | DPAD_UP)
+        if (corner >= 0 && !layout.hidden(PadLayout.DPAD)) return (corner & 1) != 0 ? ((corner & 2) != 0 ? DPAD_RIGHT | DPAD_DOWN : DPAD_RIGHT | DPAD_UP)
             : ((corner & 2) != 0 ? DPAD_LEFT | DPAD_DOWN : DPAD_LEFT | DPAD_UP);
         corner = corner(x - faceX, y - faceY, faceSize / 2, faceStep + faceSize / 2 + 6 * unit);
-        if (corner >= 0) return ((corner & 1) != 0 ? B : X) | ((corner & 2) != 0 ? A : Y);
+        if (corner >= 0 && !layout.hidden(PadLayout.FACE)) return ((corner & 1) != 0 ? B : X) | ((corner & 2) != 0 ? A : Y);
         return 0;
+    }
+
+    /** On the move stick where it rests, which a player may have put on the camera's side. */
+    private boolean onStick(float x, float y, float slop) {
+        return !layout.hidden(PadLayout.STICK) && Math.hypot(x - stickHomeX, y - stickHomeY) <= stickRadius + slop;
     }
 
     /** Which corner of a cross a point is in (bit 0 right, bit 1 down), relative to the cross's middle: past
@@ -454,7 +543,7 @@ public final class TouchPad extends View {
             float x = event.getX(index), y = event.getY(index);
             boolean mouse = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN
                 ? buttonAt(x, y, false) == null && chordAt(x, y) == 0
-                    && Math.hypot(x - stickHomeX, y - stickHomeY) > stickRadius + 6 * unit
+                    && !onStick(x, y, 6 * unit)
                 : action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_CANCEL && touch(event.getPointerId(index)) == null;
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_CANCEL) menuTouch(event);
             if (mouse) { menuTouch(event); return true; }
@@ -481,7 +570,8 @@ public final class TouchPad extends View {
                     else t.plain = true;
                     performHapticFeedback(latched ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.VIRTUAL_KEY);
                 } else performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            } else if (x < stickSplit) {
+            } else if (x < stickSplit || onStick(x, y, 0)) {
+                if (layout.hidden(PadLayout.STICK)) { t.id = -1; break; }   // the player has it off: nothing there
                 t.kind = KIND_STICK; stickX = x; stickY = y; moveX = moveY = 0;
             } else {
                 t.kind = KIND_LOOK;
@@ -506,8 +596,8 @@ public final class TouchPad extends View {
                 } else if (t.kind == KIND_LOOK) {
                     /* A stick where the finger landed, held where the finger rests; past the rim it follows
                        the finger, like the move stick. */
-                    float dx = (t.x - t.startX) / stickRadius, dy = (t.y - t.startY) / stickRadius, len = (float) Math.hypot(dx, dy);
-                    if (len > 1) { t.startX += (dx - dx / len) * stickRadius; t.startY += (dy - dy / len) * stickRadius; dx /= len; dy /= len; }
+                    float dx = (t.x - t.startX) / lookRadius, dy = (t.y - t.startY) / lookRadius, len = (float) Math.hypot(dx, dy);
+                    if (len > 1) { t.startX += (dx - dx / len) * lookRadius; t.startY += (dy - dy / len) * lookRadius; dx /= len; dy /= len; }
                     lookX = dx; lookY = -dy;
                 } else if (t.kind == KIND_BUTTON && t.mask != 0 && ((t.mask & FACE) == t.mask || (t.mask & DPAD) == t.mask)) {
                     /* A finger slides between the face buttons button to button: a pair there only from where
@@ -654,18 +744,21 @@ public final class TouchPad extends View {
     @Override public boolean hasOverlappingRendering() { return false; }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (!shown && !preview) return;
+        if (!shown && !preview && !editing) return;
+        if (editing) canvas.drawColor(0x66000000);
         drawToggle(canvas);
-        if (userHidden && !preview) return;
+        if (userHidden && !preview && !editing) return;
         int held = latched ? latch : 0;
         for (Touch t : touches) if (t.id >= 0) held |= t.mask;
         drawSticks(canvas);
-        for (Button b : buttons) drawButton(canvas, b, (held & b.mask) != 0);
+        for (Button b : buttons) if (visible(b.item)) drawButton(canvas, b, (held & b.mask) != 0);
+        faint = false;
         Button held1 = latched ? button(latch) : null;
         if (held1 != null) {   // a dot under the latched button: it stays held
             paint.setStyle(Paint.Style.FILL); paint.setColor(0xE0FFFFFF);
             canvas.drawCircle(held1.x, held1.y + held1.h / 2 + 7 * unit, 3.5f * unit, paint);
         }
+        if (layout.hidden(PadLayout.FACE)) return;
         /* Faint dots in the corners between face buttons: a finger there presses both. */
         paint.setStyle(Paint.Style.FILL); paint.setColor(0x40FFFFFF);
         for (int[] pair : FACE_PAIRS) {
@@ -674,27 +767,34 @@ public final class TouchPad extends View {
         }
     }
 
+    /** Whether to draw an item: not one the player hid, which the editor shows faintly. */
+    private boolean visible(int item) { faint = layout.hidden(item); return !faint || editing; }
+
+    private int tint(int color) { return faint ? (color & 0x00FFFFFF) | ((color >>> 24) / 3 << 24) : color; }
+
     /** The move stick (its base where the thumb holds it, or a faint home position) and the camera stick
      *  where its finger holds it. */
     private void drawSticks(Canvas canvas) {
         boolean stickHeld = false;
         for (Touch t : touches) stickHeld |= t.id >= 0 && t.kind == KIND_STICK;
         float cx = stickHeld ? stickX : stickHomeX, cy = stickHeld ? stickY : stickHomeY;
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(stickHeld ? 0x40FFFFFF : 0x24FFFFFF);
-        canvas.drawCircle(cx, cy, stickRadius, paint);
-        paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit); paint.setColor(0x60FFFFFF);
-        canvas.drawCircle(cx, cy, stickRadius, paint);
-        paint.setStyle(Paint.Style.FILL); paint.setColor(stickHeld ? 0xA0FFFFFF : 0x50FFFFFF);
-        canvas.drawCircle(cx + moveX * stickRadius, cy - moveY * stickRadius, stickRadius * 0.45f, paint);
+        if (visible(PadLayout.STICK)) {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(tint(stickHeld ? 0x40FFFFFF : 0x24FFFFFF));
+            canvas.drawCircle(cx, cy, stickRadius, paint);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit); paint.setColor(tint(0x60FFFFFF));
+            canvas.drawCircle(cx, cy, stickRadius, paint);
+            paint.setStyle(Paint.Style.FILL); paint.setColor(tint(stickHeld ? 0xA0FFFFFF : 0x50FFFFFF));
+            canvas.drawCircle(cx + moveX * stickRadius, cy - moveY * stickRadius, stickRadius * 0.45f, paint);
+        }
         for (Touch t : touches) {
             if (t.id < 0 || t.kind != KIND_LOOK || swiping()) continue;
             paint.setStyle(Paint.Style.FILL); paint.setColor(0x40FFFFFF);
-            canvas.drawCircle(t.startX, t.startY, stickRadius, paint);
+            canvas.drawCircle(t.startX, t.startY, lookRadius, paint);
             paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit); paint.setColor(0x60FFFFFF);
-            canvas.drawCircle(t.startX, t.startY, stickRadius, paint);
+            canvas.drawCircle(t.startX, t.startY, lookRadius, paint);
             paint.setStyle(Paint.Style.FILL); paint.setColor(0xA0FFFFFF);
-            canvas.drawCircle(t.startX + lookX * stickRadius, t.startY - lookY * stickRadius, stickRadius * 0.45f, paint);
+            canvas.drawCircle(t.startX + lookX * lookRadius, t.startY - lookY * lookRadius, lookRadius * 0.45f, paint);
         }
     }
 
@@ -722,16 +822,17 @@ public final class TouchPad extends View {
 
     private void drawButton(Canvas canvas, Button b, boolean pressed) {
         int fill = pressed ? (b.face ? (b.color & 0x00FFFFFF) | 0xC0000000 : 0x90FFFFFF) : 0x38000000;
-        paint.setStyle(Paint.Style.FILL); paint.setColor(fill);
+        paint.setStyle(Paint.Style.FILL); paint.setColor(tint(fill));
         if (b.round) canvas.drawCircle(b.x, b.y, b.w / 2, paint);
         else { rect.set(b.x - b.w / 2, b.y - b.h / 2, b.x + b.w / 2, b.y + b.h / 2); canvas.drawRoundRect(rect, 8 * unit, 8 * unit, paint); }
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * unit);
-        paint.setColor(b.face ? (b.color & 0x00FFFFFF) | 0xB0000000 : 0x80FFFFFF);
+        paint.setColor(tint(b.face ? (b.color & 0x00FFFFFF) | 0xB0000000 : 0x80FFFFFF));
         if (b.round) canvas.drawCircle(b.x, b.y, b.w / 2, paint);
         else canvas.drawRoundRect(rect, 8 * unit, 8 * unit, paint);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(pressed ? 0xFFFFFFFF : b.face ? (b.color & 0x00FFFFFF) | 0xD0000000 : 0xB0FFFFFF);
+        paint.setColor(tint(pressed ? 0xFFFFFFFF : b.face ? (b.color & 0x00FFFFFF) | 0xD0000000 : 0xB0FFFFFF));
         float size = b.label.length() > 2 ? 11 * unit : b.face ? 24 * unit : 15 * unit;
+        size *= b.scale;
         paint.setTextSize(size);
         canvas.drawText(b.label, b.x, b.y + size * 0.36f, paint);
     }

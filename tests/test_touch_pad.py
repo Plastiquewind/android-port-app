@@ -15,6 +15,14 @@ STUBS = {
     'android/graphics/Typeface.java': '''package android.graphics; public class Typeface {
         public static final Typeface DEFAULT = null; public static final int BOLD = 1;
         public static Typeface create(Typeface t, int s) { return null; } }''',
+    'android/graphics/Rect.java': '''package android.graphics; public class Rect {
+        public int left, top, right, bottom; public Rect(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; } }''',
+    'android/view/DisplayCutout.java': '''package android.view; public class DisplayCutout {
+        final java.util.List<android.graphics.Rect> rects; public DisplayCutout(java.util.List<android.graphics.Rect> r) { rects = r; }
+        public java.util.List<android.graphics.Rect> getBoundingRects() { return rects; } }''',
+    'android/view/WindowInsets.java': '''package android.view; public class WindowInsets {
+        final DisplayCutout cutout; public WindowInsets(DisplayCutout c) { cutout = c; }
+        public DisplayCutout getDisplayCutout() { return cutout; } }''',
     'android/graphics/RectF.java': '''package android.graphics; public class RectF {
         public void set(float l, float t, float r, float b) {} }''',
     'android/graphics/Path.java': '''package android.graphics; public class Path {
@@ -28,6 +36,7 @@ STUBS = {
         public Typeface setTypeface(Typeface t) { return t; } public void setTextAlign(Align a) {} }''',
     'android/graphics/Canvas.java': '''package android.graphics; public class Canvas {
         public final java.util.List<float[]> circles = new java.util.ArrayList<>();
+        public void drawColor(int c) {}
         public void drawCircle(float x, float y, float r, Paint p) { circles.add(new float[]{x, y, r}); }
         public void drawRoundRect(RectF r, float x, float y, Paint p) {} public void drawPath(Path q, Paint p) {}
         public void drawText(String s, float x, float y, Paint p) {} }''',
@@ -66,6 +75,7 @@ STUBS = {
         public View(android.content.Context c) {} public int getWidth() { return 800; } public int getHeight() { return 400; }
         public void setAlpha(float a) {} public void setHapticFeedbackEnabled(boolean b) {} public void invalidate() {}
         public boolean performHapticFeedback(int k) { return true; }
+        public WindowInsets onApplyWindowInsets(WindowInsets i) { return i; }
         protected void onSizeChanged(int w, int h, int ow, int oh) {} protected void onDraw(android.graphics.Canvas c) {}
         public boolean onTouchEvent(MotionEvent e) { return false; } public boolean hasOverlappingRendering() { return true; } }''',
     'port/app/Gamepads.java': '''package port.app; final class Gamepads {
@@ -82,17 +92,18 @@ public class TouchPadCheck implements TouchPad.Host {
     static final int PLAY = 1, MENU = 32, MINIGAME = 128;
     /* The view is 800 x 400, so a pad unit is one pixel and the stick's radius 52; (450, 200) is camera side, no button. */
     static final float X = 450, Y = 200, R = 52;
-    int state = PLAY, lx, rx, ry, looks; boolean mouseLike, active;
+    int state = PLAY, lx, rx, ry, looks, buttons; boolean mouseLike, active;
     long ns = 1_000_000_000L; float x, y;
     final TouchPad pad;
-    TouchPadCheck(int camera) {
-        TouchPad.Options o = new TouchPad.Options(); o.camera = camera;
+    TouchPadCheck(int camera) { this(camera, null); }
+    TouchPadCheck(int camera, PadLayouts layouts) {
+        TouchPad.Options o = new TouchPad.Options(); o.camera = camera; o.layouts = layouts;
         Choreographer.posted.clear(); Handler.delayed = null;
         pad = new TouchPad(null, this, o); pad.onSizeChanged(800, 400, 0, 0); pad.start();
         check(pad.showing(), "shown in play");
     }
     public int gameState() { return state; }
-    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { active = a; this.lx = lx; this.rx = rx; this.ry = ry; }
+    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { active = a; buttons = b; this.lx = lx; this.rx = rx; this.ry = ry; }
     public void pointer(float x, float y) {} public void mouseButton(boolean d) {} public void mouseWheel(int d) {}
     public boolean look(float dx, float dy, long t) { ++looks; return mouseLike; }
 
@@ -225,7 +236,43 @@ public class TouchPadCheck implements TouchPad.Host {
         check(c.rx == 0 && !c.pad.showing(), "a menu releases and hides the pad");
         c.set(PLAY); c.frames(3); check(c.rx == 0, "and nothing comes back");
     }
-    public static void main(String[] args) {
+    int pressed(float x, float y) { down(x, y); int b = buttons; up(); return b; }
+
+    /* The player's layout: moved, resized and hidden buttons, the sticks' sides; at once and in the next run. */
+    static void layouts() throws Exception {
+        java.io.File file = java.io.File.createTempFile("layout", ".txt"); file.delete();
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_STICK, new PadLayouts(file));
+        check(c.pressed(700, 342) == TouchPad.A && c.pressed(80, 131) == TouchPad.DPAD_UP, "the default places");
+        PadLayout l = c.pad.edit();
+        c.pad.move(PadLayout.FACE, 450, 200); l.size(PadLayout.FACE, 150);
+        l.hidden(PadLayout.DPAD, true); l.split(30); c.pad.edited();
+        c.pad.endEdit(true);
+        for (int run = 0; run < 2; ++run) {
+            check(c.pressed(450, 278) == TouchPad.A && c.pressed(528, 200) == TouchPad.B, "moved and bigger, at once and after a restart");
+            check(c.pressed(489, 239) == (TouchPad.A | TouchPad.B), "the corner between them too");
+            check(c.pressed(700, 342) == 0 && c.pressed(80, 131) == 0, "nothing at the old place, nor on a hidden item");
+            c.down(300, 300); c.move(R / 2, 0); check(c.lx == 0, "right of the line the camera"); c.near(0.5f, c.rx, "turns"); c.up();
+            c.down(200, 300); c.move(R / 2, 0); check(c.rx == 0, "left of it the move stick"); c.near(0.5f, c.lx, "moves"); c.up();
+            c = new TouchPadCheck(TouchPad.CAMERA_STICK, new PadLayouts(file));
+        }
+        l = c.pad.edit(); l.hidden(PadLayout.STICK, true); c.pad.move(PadLayout.LS, 10, 10); c.pad.edited(); c.pad.endEdit(false);
+        c.down(200, 300); c.move(R, 0); check(c.lx > 0, "cancelled"); c.up();
+        l = c.pad.edit(); l.hidden(PadLayout.STICK, true); c.pad.endEdit(true);
+        c.down(115, 290); c.move(R, 0); check(c.lx == 0 && c.rx == 0, "a hidden move stick takes no touch"); c.up();
+        c.pad.edit(); c.pad.resetEdit(); c.pad.endEdit(true);
+        c = new TouchPadCheck(TouchPad.CAMERA_STICK, new PadLayouts(file));
+        check(c.pressed(700, 342) == TouchPad.A && c.pressed(80, 131) == TouchPad.DPAD_UP, "reset");
+        c.pad.edit(); c.pad.move(PadLayout.STICK, 700, 200); c.pad.endEdit(true);
+        c.down(700, 200); c.move(-R / 2, 0); c.near(-0.5f, c.lx, "a move stick on the camera's side works where it rests"); c.up();
+        /* A button that a cutout would cover moves off it. */
+        c.pad.edit(); c.pad.move(PadLayout.LT, 45, 200); c.pad.endEdit(true);
+        c.pad.onApplyWindowInsets(new android.view.WindowInsets(new android.view.DisplayCutout(
+            java.util.Collections.singletonList(new android.graphics.Rect(0, 150, 40, 250)))));
+        float[] at = c.pad.spot(PadLayout.LT);
+        check(at[0] - at[2] >= 40 && at[1] == 200, "beside the cutout: " + at[0]);
+        file.delete();
+    }
+    public static void main(String[] args) throws Exception {
         switch (args[0]) {
         case "held": heldStick(TouchPad.CAMERA_SWIPE); heldStick(TouchPad.CAMERA_STICK); break;
         case "play": swipeInPlay(); break;
@@ -236,6 +283,7 @@ public class TouchPadCheck implements TouchPad.Host {
         case "menu": menuReleases(); break;
         case "free": free(); break;
         case "applies": applies(); break;
+        case "layouts": layouts(); break;
         default: throw new AssertionError(args[0]);
         }
     }
@@ -250,7 +298,8 @@ class TouchPadTest(unittest.TestCase):
         cls.addClassCleanup(temporary.cleanup)
         cls.folder = Path(temporary.name)
         java = Path(os.environ['JAVA_HOME']) / 'bin'
-        sources = [ROOT / 'src/port/app/TouchPad.java', ROOT / 'src/port/app/SwipeCamera.java']
+        sources = [ROOT / 'src/port/app/TouchPad.java', ROOT / 'src/port/app/SwipeCamera.java',
+                   ROOT / 'src/port/app/PadLayout.java', ROOT / 'src/port/app/PadLayouts.java']
         for name, text in {**STUBS, 'port/app/TouchPadCheck.java': CHECK}.items():
             path = cls.folder / 'src' / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -290,6 +339,9 @@ class TouchPadTest(unittest.TestCase):
 
     def test_new_settings_while_running(self):
         self.check('applies')
+
+    def test_the_players_layout(self):
+        self.check('layouts')
 
     def test_menu_releases_the_stick(self):
         self.check('menu')

@@ -59,6 +59,9 @@ public final class OverlayMenu extends FrameLayout {
         /** A gamepad key held back until it was clear that it is the game's: treat it as if it had just arrived, past
          *  the menu's key(). */
         void gameKey(KeyEvent event);
+        /** The on-screen pad whose layout the player may edit from the menu, one with TouchPad.Options.layouts; null
+         *  leaves the entry out. */
+        default TouchPad pad() { return null; }
         /** Whether the handle may rest on this part of the view: TouchPad.free. */
         default boolean free(int left, int top, int right, int bottom) { return true; }
     }
@@ -71,11 +74,11 @@ public final class OverlayMenu extends FrameLayout {
 
     /** The handle's place, kept by the menu itself in the app's preferences. */
     private static final String STORE = "overlay_menu", SIDE = "handle_side", HEIGHT = "handle_height",
-        OPACITY = "handle_opacity";
+        OPACITY = "handle_opacity", LAYOUT = "pad_layout";
     private static final String RIGHT = "right", LEFT = "left";
 
     private static final int T_TITLE = 0, T_CLOSE = 1, T_PAUSED = 2, T_ON = 3, T_OFF = 4, T_SIDE = 5, T_RIGHT = 6,
-        T_LEFT = 7, T_HEIGHT = 8, T_HANDLE = 9, T_PLACE = 10, T_OPACITY = 11;
+        T_LEFT = 7, T_HEIGHT = 8, T_HANDLE = 9, T_PLACE = 10, T_OPACITY = 11, T_LAYOUT = 12, T_PAD = 13;
     private static final String[] LANGUAGES = {"en", "ru", "de", "pl"};
     private static final String[][] TEXTS = {
         {"Settings", "Настройки", "Einstellungen", "Ustawienia"},
@@ -92,6 +95,9 @@ public final class OverlayMenu extends FrameLayout {
          "Ustawienia: przesuń palcem do środka. Przytrzymaj, aby przenieść"},
         {"Menu handle", "Ручка меню", "Menügriff", "Uchwyt menu"},
         {"Opacity", "Непрозрачность", "Deckkraft", "Krycie"},
+        {"Edit on-screen controls layout", "Изменить раскладку экранных кнопок", "Layout der Bildschirmtasten bearbeiten",
+         "Edytuj układ przycisków ekranowych"},
+        {"On-screen controls", "Экранное управление", "Bildschirmtasten", "Sterowanie ekranowe"},
     };
 
     /** An option's views. */
@@ -126,6 +132,9 @@ public final class OverlayMenu extends FrameLayout {
     private final LinearLayout dropItems;
     private final ScrollView dropScroll;
     private Row dropRow;
+    /** The editor of the pad's layout, null without one, and whether it is open in place of the panel. */
+    private PadEditor editor;
+    private boolean editing;
     private int dropAt;
     /** The option whose effect shows behind the faded panel. */
     private String previewed;
@@ -211,7 +220,24 @@ public final class OverlayMenu extends FrameLayout {
         drop.addView(dropScroll, new LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
         sheet.addView(drop, new LayoutParams(-1, -1));
 
-        for (MenuOption option : options) if (option != null && host.live(option.key)) addRow(option);
+        /* The layout stands with the pad's other settings, the launcher's touch_ options. */
+        TouchPad pad = host.pad();
+        int after = -1;
+        for (int i = 0; i < options.size(); ++i) {
+            MenuOption option = options.get(i);
+            if (option != null && option.key.startsWith("touch_") && host.live(option.key)) after = i;
+        }
+        boolean editable = pad != null && pad.editable();
+        for (int i = 0; i < options.size(); ++i) {
+            MenuOption option = options.get(i);
+            if (option != null && host.live(option.key)) addRow(option);
+            if (editable && i == after) addRow(MenuOption.action(LAYOUT, t(T_LAYOUT)).in(option.section()));
+        }
+        if (editable && after < 0) addRow(MenuOption.action(LAYOUT, t(T_LAYOUT)).in(t(T_PAD)));
+        if (editable) {
+            editor = new PadEditor(activity, pad, at, panelColour, accent, textColour, muted, this::endEdit);
+            addView(editor, new LayoutParams(-1, -1));
+        }
         sideOption = MenuOption.choice(SIDE, t(T_SIDE), new String[]{RIGHT, LEFT}, new String[]{t(T_RIGHT), t(T_LEFT)},
             store.getString(SIDE, style != null && LEFT.equals(style.get("handleSide")) ? LEFT : RIGHT)).in(t(T_PLACE));
         heightOption = MenuOption.range(HEIGHT, t(T_HEIGHT), 0, 100, 5, "%", store.getInt(HEIGHT, number(style, "handleHeight", 35)))
@@ -252,6 +278,7 @@ public final class OverlayMenu extends FrameLayout {
 
     public void close() {
         if (!open) return;
+        if (editing) endEdit(false);
         open = false;
         steer(MenuInput.USED);
         closeList();
@@ -271,8 +298,26 @@ public final class OverlayMenu extends FrameLayout {
         else if (SystemClock.uptimeMillis() - swipedAt >= SAME_SWIPE_MS) leave();
     }
 
-    /** One level up: an open list first, then the menu. */
-    private void leave() { if (dropRow != null) closeList(); else close(); }
+    /** One level up: the editor (its changes dropped) or an open list first, then the menu. */
+    private void leave() { if (editing) endEdit(false); else if (dropRow != null) closeList(); else close(); }
+
+    private void edit() {
+        editing = true;
+        handler.removeCallbacks(endPreview);
+        preview(null);
+        sheet.setVisibility(GONE);
+        editor.open();
+    }
+
+    /** Back to the panel, with the new layout or the old one. */
+    private void endEdit(boolean keep) {
+        if (!editing) return;
+        editing = false;
+        steer(MenuInput.USED);
+        editor.close(keep);
+        sheet.setVisibility(VISIBLE);
+        placeHandle(true);   // clear of the buttons where they are now
+    }
 
     /** For dispatchKeyEvent, before the game's own keys and gamepad: true when the key is the menu's. */
     public boolean key(KeyEvent event) {
@@ -287,6 +332,7 @@ public final class OverlayMenu extends FrameLayout {
             host.gameKey(select);
         }
         int command = input.key(open, code, down, event.getRepeatCount());
+        if (editing && down && editor.key(code, event.getRepeatCount())) return true;
         switch (command) {
         case MenuInput.PASS: return false;
         case MenuInput.HOLD:
@@ -335,6 +381,11 @@ public final class OverlayMenu extends FrameLayout {
     }
 
     private void act(int command) {
+        if (editing) {
+            editor.nudge(command == MenuInput.LEFT ? -1 : command == MenuInput.RIGHT ? 1 : 0,
+                command == MenuInput.UP ? -1 : command == MenuInput.DOWN ? 1 : 0);
+            return;
+        }
         if (dropRow != null) {
             if (command == MenuInput.UP) point(dropAt - 1);
             else if (command == MenuInput.DOWN) point(dropAt + 1);
@@ -368,6 +419,7 @@ public final class OverlayMenu extends FrameLayout {
         Row row = rows.get(index);
         if (row.option.kind == MenuOption.BOOL) change(index, 1);
         else if (row.option.kind == MenuOption.CHOICE) openList(row);
+        else if (row.option.kind == MenuOption.ACTION) edit();
     }
 
     /** Below its row, or above it where there is more room; longer lists scroll. */
@@ -476,7 +528,7 @@ public final class OverlayMenu extends FrameLayout {
     private void show(Row row) {
         String shown = row.option.shown(t(T_ON), t(T_OFF));
         row.value.setText(shown);
-        row.view.setContentDescription(row.option.title + ": " + shown);
+        row.view.setContentDescription(row.option.kind == MenuOption.ACTION ? row.option.title : row.option.title + ": " + shown);
         if (row.toggle != null) row.toggle.setChecked("1".equals(row.option.value()));
         if (row.bar != null) row.bar.setProgress(row.option.position());
     }
@@ -636,6 +688,8 @@ public final class OverlayMenu extends FrameLayout {
                 row.toggle.setTrackTintList(new ColorStateList(states, new int[]{accent, muted}));   // Android draws it translucent
                 row.toggle.setClickable(false);   // the row takes the tap
                 line.addView(row.toggle);
+            } else if (option.kind == MenuOption.ACTION) {
+                line.addView(text("›", 22, muted));
             } else {
                 row.value.setTextColor(accent);
                 row.value.setGravity(Gravity.LEFT);

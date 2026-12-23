@@ -5,7 +5,7 @@ import java.util.Map;
 /** One setting in the overlay menu (OverlayMenu): a switch, a choice or a range, with its value as the launcher
  *  stores it ("1"/"0", a choice's value, a whole number). */
 public final class MenuOption {
-    static final int BOOL = 0, CHOICE = 1, RANGE = 2;
+    static final int BOOL = 0, CHOICE = 1, RANGE = 2, ACTION = 3;
 
     public final String key;
     final int kind;
@@ -28,6 +28,11 @@ public final class MenuOption {
     }
 
     String section() { return section; }
+
+    /** An entry of the menu's own that opens something, with no value. */
+    static MenuOption action(String key, String title) {
+        return new MenuOption(key, ACTION, title, "", null, null, 0, 0, 1, "");
+    }
 
     /** A switch. */
     public static MenuOption bool(String key, String title, boolean on) {
@@ -65,12 +70,14 @@ public final class MenuOption {
 
     /** The value as the player reads it. */
     String shown(String on, String off) {
+        if (kind == ACTION) return "";
         if (kind == BOOL) return "1".equals(value) ? on : off;
         return kind == CHOICE ? titles[index()] : number(value, min) + unit;
     }
 
     /** Left (-1) or right (1): a range stops at its ends, a choice and a switch go round. True if the value changed. */
     boolean move(int direction) {
+        if (kind == ACTION) return false;
         if (kind == BOOL) return set("1".equals(value) ? "0" : "1");
         if (kind == CHOICE) return set(values[(index() + direction + values.length) % values.length]);
         return slide(position() + direction);
