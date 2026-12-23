@@ -82,7 +82,7 @@ public class TouchPadCheck implements TouchPad.Host {
     static final int PLAY = 1, MENU = 32, MINIGAME = 128;
     /* The view is 800 x 400, so a pad unit is one pixel and the stick's radius 52; (450, 200) is camera side, no button. */
     static final float X = 450, Y = 200, R = 52;
-    int state = PLAY, lx, rx, ry, looks; boolean mouseLike;
+    int state = PLAY, lx, rx, ry, looks; boolean mouseLike, active;
     long ns = 1_000_000_000L; float x, y;
     final TouchPad pad;
     TouchPadCheck(int camera) {
@@ -92,7 +92,7 @@ public class TouchPadCheck implements TouchPad.Host {
         check(pad.showing(), "shown in play");
     }
     public int gameState() { return state; }
-    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { this.lx = lx; this.rx = rx; this.ry = ry; }
+    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { active = a; this.lx = lx; this.rx = rx; this.ry = ry; }
     public void pointer(float x, float y) {} public void mouseButton(boolean d) {} public void mouseWheel(int d) {}
     public boolean look(float dx, float dy, long t) { ++looks; return mouseLike; }
 
@@ -180,6 +180,28 @@ public class TouchPadCheck implements TouchPad.Host {
         c.near(0.5f, c.lx, "left still held"); check(c.rx == 0, "right centred");
         c.set(PLAY); c.near(0.5f, c.lx, "and after the minigame");
     }
+    /* Where the menu's handle may rest: the right edge is free between RT and the bottom, not beside RT. */
+    static void free() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_STICK);
+        check(!c.pad.free(778, 20, 800, 92), "RT is in the way"); check(c.pad.free(778, 80, 800, 152), "below RT is free");
+        check(!c.pad.free(700, 260, 800, 320), "the face buttons are not free");
+        check(!c.pad.free(50, 260, 72, 332) && c.pad.free(0, 250, 22, 322), "the stick, and the edge beside it");
+        c.pad.stop(); check(!c.pad.free(778, 20, 800, 92), "a hidden pad still counts");
+        check(!c.drawn(115, 290), "a stopped pad draws nothing"); c.pad.preview(true); check(c.drawn(115, 290), "a preview draws it");
+        check(!c.active && !c.pad.showing(), "but it drives nothing");
+    }
+    /* apply() in play: held fingers let go, the new settings hold, and a stopped pad stays hidden. */
+    static void applies() {
+        TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_STICK);
+        c.down(X, Y); c.move(R / 2, 0); c.near(0.5f, c.rx, "held");
+        TouchPad.Options o = new TouchPad.Options(); o.camera = TouchPad.CAMERA_SWIPE;
+        c.pad.apply(o);
+        check(c.rx == 0 && c.active, "lets go, still shown");
+        c.up(); c.down(X, Y); c.frames(1); c.swipe(10); check(c.rx > 8689, "the swipe camera is on"); c.up();
+        o.mode = "hidden"; c.pad.apply(o); check(!c.pad.showing() && !c.active, "hidden at once");
+        c.pad.stop(); o.mode = "always"; c.pad.apply(o); check(!c.pad.showing(), "a stopped pad stays hidden");
+        c.pad.start(); check(c.pad.showing(), "and shows when started");
+    }
     /* The stick camera takes no notice of the state: a held tilt stays across it. */
     static void stickUnchanged() {
         TouchPadCheck c = new TouchPadCheck(TouchPad.CAMERA_STICK);
@@ -212,6 +234,8 @@ public class TouchPadCheck implements TouchPad.Host {
         case "stick": stickUnchanged(); break;
         case "look": mouseLikeGame(); break;
         case "menu": menuReleases(); break;
+        case "free": free(); break;
+        case "applies": applies(); break;
         default: throw new AssertionError(args[0]);
         }
     }
@@ -260,6 +284,12 @@ class TouchPadTest(unittest.TestCase):
 
     def test_mouse_like_deltas_only_in_play(self):
         self.check('look')
+
+    def test_free_places_and_preview(self):
+        self.check('free')
+
+    def test_new_settings_while_running(self):
+        self.check('applies')
 
     def test_menu_releases_the_stick(self):
         self.check('menu')

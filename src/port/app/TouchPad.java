@@ -132,8 +132,8 @@ public final class TouchPad extends View {
     private final RectF rect = new RectF();
     private final android.graphics.Path path = new android.graphics.Path();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final int mode, camera, latch, latchBlockedBy;
-    private final boolean tapClicks;
+    private int mode, camera, latch, latchBlockedBy;
+    private boolean tapClicks, running, preview;
     /** Longest tap that clicks (Options.tapClicks), and how far it may move, in pad units. */
     private static final long TAP_MS = 350;
     private static final float TAP_SLOP = 8;
@@ -193,6 +193,15 @@ public final class TouchPad extends View {
     public TouchPad(Context context, Host host, Options options) {
         super(context);
         this.host = host;
+        read(options);
+        swipe = new SwipeCamera(100, options.swipeDeadZone);
+        for (int i = 0; i < touches.length; ++i) touches[i] = new Touch();
+        paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        paint.setTextAlign(Paint.Align.CENTER);
+        setHapticFeedbackEnabled(true);
+    }
+
+    private void read(Options options) {
         String option = options.mode;
         mode = "always".equals(option) || "visible".equals(option) ? MODE_ALWAYS
             : "hidden".equals(option) ? MODE_HIDDEN : MODE_AUTO;
@@ -200,16 +209,36 @@ public final class TouchPad extends View {
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
         tapClicks = options.tapClicks;
-        swipe = new SwipeCamera(100, options.swipeDeadZone);
         setAlpha(Math.max(10, Math.min(100, options.alphaPercent)) / 100f);
-        for (int i = 0; i < touches.length; ++i) touches[i] = new Touch();
-        paint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-        paint.setTextAlign(Paint.Align.CENTER);
-        setHapticFeedbackEnabled(true);
     }
 
-    public void start() { handler.removeCallbacks(poll); handler.post(poll); }
+    /** New settings while the game runs, all but swipeDeadZone: whatever the fingers held lets go. */
+    public void apply(Options options) {
+        releaseAll();
+        send();
+        menuCancel();
+        read(options);
+        if (running) pollState();
+        invalidate();
+    }
+
+    /** Draws the pad while it is stopped or hidden, so a setting can be seen while it changes; it takes no touches. */
+    public void preview(boolean on) { if (preview != on) { preview = on; invalidate(); } }
+
+    /** Whether no button and no stick at rest, shown or not, is in this part of the view, a finger's slop included. */
+    public boolean free(int left, int top, int right, int bottom) {
+        float slop = 6 * unit, dx = stickHomeX - Math.max(left, Math.min(right, stickHomeX)),
+            dy = stickHomeY - Math.max(top, Math.min(bottom, stickHomeY));
+        if (Math.hypot(dx, dy) < stickRadius + slop) return false;
+        for (Button b : buttons)
+            if (b.x + b.w / 2 + slop > left && b.x - b.w / 2 - slop < right
+                && b.y + b.h / 2 + slop > top && b.y - b.h / 2 - slop < bottom) return false;
+        return true;
+    }
+
+    public void start() { running = true; handler.removeCallbacks(poll); handler.post(poll); }
     public void stop() {
+        running = false;
         handler.removeCallbacks(poll);
         show(false);
         menu = false;
@@ -625,9 +654,9 @@ public final class TouchPad extends View {
     @Override public boolean hasOverlappingRendering() { return false; }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (!shown) return;
+        if (!shown && !preview) return;
         drawToggle(canvas);
-        if (userHidden) return;
+        if (userHidden && !preview) return;
         int held = latched ? latch : 0;
         for (Touch t : touches) if (t.id >= 0) held |= t.mask;
         drawSticks(canvas);
