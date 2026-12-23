@@ -92,6 +92,9 @@ public class OverlayMenuCheck {
         check(MenuOption.of(m).shown("on", "off").equals("on"), "a switch");
         check(MenuOption.of(m).section().equals(""), "no section");
         m.put("section", "Controls"); check(MenuOption.of(m).section().equals("Controls"), "the launcher's section");
+        MenuOption s = MenuOption.bool("s", "S", true).hint("line");
+        check(s.hint().equals("line") && s.move(1) && s.hint().equals("line"), "a switch's line stays, on or off");
+        check(MenuOption.bool("s", "S", false).hint().isEmpty() && c.hint().isEmpty(), "no line without one");
         m.put("type", "text"); check(MenuOption.of(m) == null, "a type the menu does not know");
     }
     public static void main(String[] a) throws Exception { OverlayMenuCheck.class.getDeclaredMethod(a[0]).invoke(null); }

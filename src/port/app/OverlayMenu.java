@@ -74,11 +74,12 @@ public final class OverlayMenu extends FrameLayout {
 
     /** The handle's place, kept by the menu itself in the app's preferences. */
     private static final String STORE = "overlay_menu", SIDE = "handle_side", HEIGHT = "handle_height",
-        OPACITY = "handle_opacity", LAYOUT = "pad_layout";
+        OPACITY = "handle_opacity", LAYOUT = "pad_layout", SHOWN = "handle_shown";
     private static final String RIGHT = "right", LEFT = "left";
 
     private static final int T_TITLE = 0, T_CLOSE = 1, T_PAUSED = 2, T_ON = 3, T_OFF = 4, T_SIDE = 5, T_RIGHT = 6,
-        T_LEFT = 7, T_HEIGHT = 8, T_HANDLE = 9, T_PLACE = 10, T_OPACITY = 11, T_LAYOUT = 12, T_PAD = 13;
+        T_LEFT = 7, T_HEIGHT = 8, T_HANDLE = 9, T_PLACE = 10, T_OPACITY = 11, T_LAYOUT = 12, T_PAD = 13,
+        T_SHOWN = 14, T_WAYS = 15;
     private static final String[] LANGUAGES = {"en", "ru", "de", "pl"};
     private static final String[][] TEXTS = {
         {"Settings", "Настройки", "Einstellungen", "Ustawienia"},
@@ -98,10 +99,14 @@ public final class OverlayMenu extends FrameLayout {
         {"Edit on-screen controls layout", "Изменить раскладку экранных кнопок", "Layout der Bildschirmtasten bearbeiten",
          "Edytuj układ przycisków ekranowych"},
         {"On-screen controls", "Экранное управление", "Bildschirmtasten", "Sterowanie ekranowe"},
+        {"Show handle", "Показывать ручку", "Griff anzeigen", "Pokazuj uchwyt"},
+        {"Open the menu with Back or by holding Select", "Меню открывается кнопкой «Назад» или удержанием Select",
+         "Das Menü öffnet sich mit „Zurück“ oder durch Halten von Select",
+         "Menu otwiera przycisk Wstecz lub przytrzymanie Select"},
     };
 
     /** An option's views. */
-    private static final class Row { MenuOption option; LinearLayout view; TextView heading; TextView value; SeekBar bar; Switch toggle; }
+    private static final class Row { MenuOption option; LinearLayout view; TextView heading, value; SeekBar bar; Switch toggle; }
 
     private final Host host;
     private final int panelColour, listColour, accent, textColour, muted;
@@ -118,7 +123,7 @@ public final class OverlayMenu extends FrameLayout {
     private final Panel panel;
     private final LinearLayout list;
     private final TextView paused;
-    private final MenuOption sideOption, heightOption, opacityOption;
+    private final MenuOption shownOption, sideOption, heightOption, opacityOption;
     /** The panel's distance from the edges (cutouts and system bars), and the handle's: bars alone, since a cutout
      *  takes only a part of its edge. */
     private int insetLeft, insetTop, insetRight, insetBottom, barLeft, barTop, barRight, barBottom;
@@ -238,17 +243,20 @@ public final class OverlayMenu extends FrameLayout {
             editor = new PadEditor(activity, pad, at, panelColour, accent, textColour, muted, this::endEdit);
             addView(editor, new LayoutParams(-1, -1));
         }
+        shownOption = MenuOption.bool(SHOWN, t(T_SHOWN), store.getBoolean(SHOWN, true)).hint(t(T_WAYS)).in(t(T_PLACE));
         sideOption = MenuOption.choice(SIDE, t(T_SIDE), new String[]{RIGHT, LEFT}, new String[]{t(T_RIGHT), t(T_LEFT)},
             store.getString(SIDE, style != null && LEFT.equals(style.get("handleSide")) ? LEFT : RIGHT)).in(t(T_PLACE));
         heightOption = MenuOption.range(HEIGHT, t(T_HEIGHT), 0, 100, 5, "%", store.getInt(HEIGHT, number(style, "handleHeight", 35)))
             .in(t(T_PLACE));
-        /* Never quite invisible: the handle is what tells a player that there is a menu. */
+        /* Never quite invisible by accident: only the switch hides it, and says what else opens the menu. */
         opacityOption = MenuOption.range(OPACITY, t(T_OPACITY), 10, 100, 5, "%", store.getInt(OPACITY, number(style, "handleOpacity", 55)))
             .in(t(T_PLACE));
         handle.opacity(Integer.parseInt(opacityOption.value()));
+        addRow(shownOption);
         addRow(sideOption);
         addRow(heightOption);
         addRow(opacityOption);
+        showHandle();
         if (Build.VERSION.SDK_INT >= 33) Back.register(activity, this);
     }
 
@@ -267,7 +275,7 @@ public final class OverlayMenu extends FrameLayout {
         panelRight = onRight();
         place();
         select(Math.min(selected, rows.size() - 1));
-        handle.setVisibility(INVISIBLE);
+        showHandle();
         handler.postDelayed(endExclusion, SAME_SWIPE_MS);
         sheet.setVisibility(VISIBLE);
         panel.animate().cancel();
@@ -286,7 +294,7 @@ public final class OverlayMenu extends FrameLayout {
         preview(null);
         panel.animate().cancel();
         sheet.setVisibility(GONE);
-        handle.setVisibility(VISIBLE);
+        showHandle();
         exclude();
         save();
         host.opened(false);
@@ -405,7 +413,7 @@ public final class OverlayMenu extends FrameLayout {
     }
 
     private void select(int index) {
-        if (index < 0 || index >= rows.size()) return;
+        if (index < 0 || index >= rows.size() || rows.get(index).view.getVisibility() == GONE) return;
         selected = index;
         for (int i = 0; i < rows.size(); ++i) rows.get(i).view.setBackground(shape(i == index ? SELECTED : ROW));
         View view = rows.get(index).view, heading = rows.get(index).heading;
@@ -494,12 +502,13 @@ public final class OverlayMenu extends FrameLayout {
         if (ofHandle(option.key)) {
             keepHandle();
             handle.opacity(Integer.parseInt(opacityOption.value()));
+            showHandle();
             place();
         } else {
             unsaved.put(option.key, option.value());
             host.apply(option.key, option.value());
         }
-        preview(option.key);
+        preview(option == shownOption && !handleShown() ? null : option.key);
     }
 
     /** Fades the panel while an option's effect shows behind it; the handle's place shows over the panel instead.
@@ -508,7 +517,8 @@ public final class OverlayMenu extends FrameLayout {
         if (key == null ? previewed == null : key.equals(previewed)) return;
         if (previewed != null) {
             if (ofHandle(previewed)) {
-                handle.setVisibility(open ? INVISIBLE : VISIBLE);
+                previewed = null;
+                showHandle();
                 handle.setTranslationZ(0);
                 handle.preview(false);
             } else host.preview(previewed, false);
@@ -518,17 +528,21 @@ public final class OverlayMenu extends FrameLayout {
             if (ofHandle(key)) { handle.setVisibility(VISIBLE); handle.setTranslationZ(dp(1)); handle.preview(true); previewed = key; }
             else if (host.preview(key, true)) previewed = key;
         }
-        boolean fade = previewed != null && !SIDE.equals(previewed) && !HEIGHT.equals(previewed);
+        boolean fade = previewed != null && !SHOWN.equals(previewed) && !SIDE.equals(previewed) && !HEIGHT.equals(previewed);
         panel.setAlpha(fade ? 0.15f : 1);
         sheet.getBackground().setAlpha(fade ? 0 : 255);   // times the colour's own
     }
 
-    private static boolean ofHandle(String key) { return SIDE.equals(key) || HEIGHT.equals(key) || OPACITY.equals(key); }
+    private static boolean ofHandle(String key) {
+        return SHOWN.equals(key) || SIDE.equals(key) || HEIGHT.equals(key) || OPACITY.equals(key);
+    }
 
     private void show(Row row) {
         String shown = row.option.shown(t(T_ON), t(T_OFF));
         row.value.setText(shown);
-        row.view.setContentDescription(row.option.kind == MenuOption.ACTION ? row.option.title : row.option.title + ": " + shown);
+        String hint = row.option.hint();
+        row.view.setContentDescription(row.option.kind == MenuOption.ACTION ? row.option.title
+            : row.option.title + ": " + shown + (hint.isEmpty() ? "" : ". " + hint));
         if (row.toggle != null) row.toggle.setChecked("1".equals(row.option.value()));
         if (row.bar != null) row.bar.setProgress(row.option.position());
     }
@@ -542,8 +556,18 @@ public final class OverlayMenu extends FrameLayout {
 
     private boolean onRight() { return !LEFT.equals(sideOption.value()); }
 
+    private boolean handleShown() { return "1".equals(shownOption.value()); }
+
+    /** The handle hides behind the open menu, and always while the player has it switched off, as do its other entries. */
+    private void showHandle() {
+        int visible = previewed != null && ofHandle(previewed) || !open ? VISIBLE : INVISIBLE;
+        handle.setVisibility(handleShown() ? visible : INVISIBLE);
+        for (Row row : rows)
+            if (row.option != shownOption && ofHandle(row.option.key)) row.view.setVisibility(handleShown() ? VISIBLE : GONE);
+    }
+
     private void keepHandle() {
-        store.edit().putString(SIDE, sideOption.value()).putInt(HEIGHT, Integer.parseInt(heightOption.value()))
+        store.edit().putBoolean(SHOWN, handleShown()).putString(SIDE, sideOption.value()).putInt(HEIGHT, Integer.parseInt(heightOption.value()))
             .putInt(OPACITY, Integer.parseInt(opacityOption.value())).apply();
     }
 
@@ -586,6 +610,7 @@ public final class OverlayMenu extends FrameLayout {
     private void exclude() {
         if (open) return;   // endExclusion
         handler.removeCallbacks(endExclusion);
+        if (!handleShown()) { setSystemGestureExclusionRects(Collections.emptyList()); return; }
         LayoutParams at = (LayoutParams) handle.getLayoutParams();
         setSystemGestureExclusionRects(Collections.singletonList(
             new Rect(at.leftMargin, at.topMargin, at.leftMargin + at.width, at.topMargin + at.height)));
@@ -682,6 +707,7 @@ public final class OverlayMenu extends FrameLayout {
             words.addView(name(option));
             line.addView(words, new LinearLayout.LayoutParams(0, -2, 1));
             if (option.kind == MenuOption.BOOL) {
+                if (!option.hint().isEmpty()) words.addView(text(option.hint(), 12, muted));
                 row.toggle = new Switch(getContext());
                 int[][] states = {{android.R.attr.state_checked}, {}};
                 row.toggle.setThumbTintList(new ColorStateList(states, new int[]{accent, muted}));

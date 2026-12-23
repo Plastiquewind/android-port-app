@@ -12,7 +12,7 @@ public final class MenuOption {
     final String title, unit;
     final String[] values, titles;
     final int min, max, step;
-    private String value, section = "";
+    private String value, section = "", hint = "";
 
     private MenuOption(String key, int kind, String title, String value, String[] values, String[] titles,
                        int min, int max, int step, String unit) {
@@ -28,6 +28,12 @@ public final class MenuOption {
     }
 
     String section() { return section; }
+
+    /** A line under a switch's title. */
+    MenuOption hint(String line) { hint = line; return this; }
+
+    /** Empty for none. */
+    String hint() { return hint; }
 
     /** An entry of the menu's own that opens something, with no value. */
     static MenuOption action(String key, String title) {
