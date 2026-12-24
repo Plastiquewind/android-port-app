@@ -78,7 +78,7 @@ public final class SystemInfo {
                 driver = own != null && !own.isEmpty() ? "Turnip: " + new File(own).getName() : "Mesa Turnip of the port";
             } else if ("dxvk-panvk".equals(renderer) && !"panvk.".equals(prefix)) {
                 String own = Os.getenv("PORT_TURNIP_DRIVER");
-                driver = "PanVK: " + (own != null ? new File(own).getName() : "");
+                driver = own != null && !own.isEmpty() ? "PanVK: " + new File(own).getName() : "Mesa PanVK of the port";
             }
         }
         if (!gpu.isEmpty()) rows.add(new String[]{"GPU:", FpsCounter.shorten(gpu, 44)});
