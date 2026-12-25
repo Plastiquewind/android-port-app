@@ -69,12 +69,16 @@ public final class SystemInfo {
             gpu = gl[0];
             driver = gl[1];
         } else {
-            String prefix = "dxvk-turnip".equals(renderer) && probe.containsKey("turnip.device") ? "turnip." : "stock.";
+            String prefix = "dxvk-turnip".equals(renderer) && probe.containsKey("turnip.device") ? "turnip."
+                : "dxvk-panvk".equals(renderer) && probe.containsKey("panvk.device") ? "panvk." : "stock.";
             gpu = probe.getOrDefault(prefix + "device", "");
             driver = probe.getOrDefault(prefix + "driver", "");
             if ("dxvk-turnip".equals(renderer) && !"turnip.".equals(prefix)) {
                 String own = Os.getenv("PORT_TURNIP_DRIVER");
                 driver = own != null && !own.isEmpty() ? "Turnip: " + new File(own).getName() : "Mesa Turnip of the port";
+            } else if ("dxvk-panvk".equals(renderer) && !"panvk.".equals(prefix)) {
+                String own = Os.getenv("PORT_TURNIP_DRIVER");
+                driver = own != null && !own.isEmpty() ? "PanVK: " + new File(own).getName() : "Mesa PanVK of the port";
             }
         }
         if (!gpu.isEmpty()) rows.add(new String[]{"GPU:", FpsCounter.shorten(gpu, 44)});
@@ -97,8 +101,8 @@ public final class SystemInfo {
 
     private String api() {
         if ("gles".equals(renderer)) return "Direct3D 9 of the port on OpenGL ES";
-        String vulkan = probe.getOrDefault("dxvk-turnip".equals(renderer) ? "turnip.api" : "stock.api", "");
-        String name = "dxvk-turnip".equals(renderer) ? "DXVK on Turnip" : "DXVK";
+        String vulkan = probe.getOrDefault("dxvk-turnip".equals(renderer) ? "turnip.api" : "dxvk-panvk".equals(renderer) ? "panvk.api" : "stock.api", "");
+        String name = "dxvk-turnip".equals(renderer) ? "DXVK on Turnip" : "dxvk-panvk".equals(renderer) ? "DXVK on PanVK" : "DXVK";
         return vulkan.isEmpty() ? name : name + " · Vulkan " + vulkan;
     }
 
