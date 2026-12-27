@@ -36,7 +36,7 @@ import java.util.List;
  *  buttons. A finger may slide between the face buttons; one in a corner between two face buttons presses both
  *  where it lands, one in a d-pad corner its two directions.
  *  Options.latch (off by default) names a button a double tap keeps held until its next tap, unless
- *  Options.latchBlockedBy is held. Options.places moves the default places, Options.lookButtons names buttons whose
+ *  Options.latchBlockedBy is held; with Options.latchOneTap a single tap does. Options.places moves the default places, Options.lookButtons names buttons whose
  *  finger also swipes the camera, and Options.menuButtons keeps those buttons in the menus. */
 public final class TouchPad extends View {
     /** What the pad sends and asks: the game's JNI, in the game's activity. */
@@ -73,8 +73,10 @@ public final class TouchPad extends View {
         public float swipeDeadZone = 8689f / 32767f;
         /** A button (LT, RT or an XInput button mask) a double tap keeps held until its next tap; 0: none. */
         public int latch;
-        /** Buttons that, held, turn the latch's double tap into two plain presses. */
+        /** Buttons that, held, turn the latch's taps into plain presses. */
         public int latchBlockedBy;
+        /** One tap keeps the latch button held, the next lets go. false: a double tap keeps it, a single one is a press. */
+        public boolean latchOneTap;
         /** A quick tap that is not on a button (on the move stick's or the camera's side) clicks the mouse where it
          *  lands, for games whose menus Host.gameState cannot tell from play. */
         public boolean tapClicks;
@@ -143,9 +145,9 @@ public final class TouchPad extends View {
     private static final int FACE = A | B | X | Y, DPAD = DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT;
     /** Face button pairs a finger presses together from the corner between them (B+Y, A+X...). */
     private static final int[][] FACE_PAIRS = {{A, B}, {A, X}, {Y, B}, {Y, X}};
-    /** Options.latch: a double tap keeps it held until it is tapped again. */
+    /** Options.latch: a double tap (or one, Options.latchOneTap) keeps it held until it is tapped again. */
     private static final long LATCH_TAP_MS = 300;
-    private boolean latched;
+    private boolean latched, latchOneTap;
     private long latchUpTime;
     private float dpadX, dpadY, dpadStep, faceX, faceY, faceStep, faceSize;
     private final Touch[] touches = new Touch[10];
@@ -239,6 +241,7 @@ public final class TouchPad extends View {
         camera = options.camera;
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
+        latchOneTap = options.latchOneTap;
         tapClicks = options.tapClicks;
         lookButtons = options.lookButtons & (LT | RT | LB | RB);   // a finger slides between the others
         menuButtons = options.menuButtons;
@@ -601,7 +604,7 @@ public final class TouchPad extends View {
                     for (Touch o : touches) blocked |= o != t && o.id >= 0 && (o.mask & latchBlockedBy) != 0;
                     if (latched) latched = false;   // this press holds the button until it lifts, then the latch ends
                     else if (blocked) latchUpTime = 0;
-                    else if (now - latchUpTime <= LATCH_TAP_MS) { latched = true; latchUpTime = 0; }
+                    else if (latchOneTap || now - latchUpTime <= LATCH_TAP_MS) { latched = true; latchUpTime = 0; }
                     else t.plain = true;
                     performHapticFeedback(latched ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.VIRTUAL_KEY);
                 } else performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);

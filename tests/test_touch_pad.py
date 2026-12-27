@@ -43,7 +43,7 @@ STUBS = {
     'android/os/Looper.java': '''package android.os; public class Looper {
         public static Looper getMainLooper() { return null; } }''',
     'android/os/SystemClock.java': '''package android.os; public class SystemClock {
-        public static long uptimeMillis() { return 0; } }''',
+        public static long now; public static long uptimeMillis() { return now; } }''',
     'android/os/Handler.java': '''package android.os; public class Handler {
         public static Runnable delayed; public Handler(Looper l) {}
         public boolean post(Runnable r) { r.run(); return true; }
@@ -275,6 +275,26 @@ public class TouchPadCheck implements TouchPad.Host {
         check(at[0] - at[2] >= 40 && at[1] == 200, "beside the cutout: " + at[0]);
         file.delete();
     }
+    /* Options.latch: LS stays held after a double tap, or after one with latchOneTap, until its next tap or a menu. */
+    static void latches() {
+        for (int one = 0; one < 2; ++one) {
+            TouchPad.Options o = options(TouchPad.CAMERA_SWIPE, null);
+            o.latch = TouchPad.LTHUMB; o.latchOneTap = one == 1; o.latchBlockedBy = TouchPad.LT;
+            TouchPadCheck c = new TouchPadCheck(o); android.os.SystemClock.now = 1000;
+            check(c.pressed(235, 360) == TouchPad.LTHUMB, "pressed");
+            check(c.buttons == one * TouchPad.LTHUMB, "one tap: " + c.buttons);
+            if (one == 0) { c.pressed(235, 360); check(c.buttons == TouchPad.LTHUMB, "two taps"); }
+            check(c.pressed(700, 342) == (TouchPad.LTHUMB | TouchPad.A), "another button beside it");
+            c.down(235, 360); check(c.buttons == TouchPad.LTHUMB, "held until the finger lifts"); c.up(); check(c.buttons == 0, "let go");
+            if (one == 0) continue;
+            c.pressed(235, 360); c.set(MENU); check(c.buttons == 0, "a menu lets go");
+            c.set(PLAY); check(c.buttons == 0, "and it stays so");
+            c.event(MotionEvent.ACTION_DOWN, 0, finger(1, 60, 50));
+            c.event(MotionEvent.ACTION_POINTER_DOWN, 1, finger(1, 60, 50), finger(2, 235, 360));
+            c.event(MotionEvent.ACTION_POINTER_UP, 1, finger(1, 60, 50), finger(2, 235, 360));
+            check(c.buttons == 0, "blocked by LT");
+        }
+    }
     /* Options.lookButtons: the finger that holds RT also swipes the camera, by deltas or by the stick; not by default. */
     static void firesAndAims() {
         for (int on = 0; on < 2; ++on) for (int mouse = 0; mouse < 2; ++mouse) {
@@ -340,6 +360,7 @@ public class TouchPadCheck implements TouchPad.Host {
         case "free": free(); break;
         case "applies": applies(); break;
         case "layouts": layouts(); break;
+        case "latches": latches(); break;
         case "fires": firesAndAims(); firesIntoMinigame(); break;
         case "menubuttons": menuButtons(); break;
         case "places": places(); break;
@@ -401,6 +422,9 @@ class TouchPadTest(unittest.TestCase):
 
     def test_the_players_layout(self):
         self.check('layouts')
+
+    def test_a_button_that_stays_held(self):
+        self.check('latches')
 
     def test_a_button_that_also_aims(self):
         self.check('fires')
