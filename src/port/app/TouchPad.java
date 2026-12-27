@@ -82,7 +82,7 @@ public final class TouchPad extends View {
         public PadLayouts layouts;
         /** The port's own default places; null: the standard ones. Read when the pad is made. */
         public PadLayout.Places places;
-        /** Buttons (LT, RT or XInput masks) whose finger, while it holds them, turns the camera as a swipe does, so one
+        /** Triggers and bumpers (LT, RT, LB, RB; others are ignored) whose finger, while it holds them, turns the camera as a swipe does, so one
          *  thumb fires and aims. Only with CAMERA_SWIPE; 0: none. */
         public int lookButtons;
         /** Buttons that stay on screen while the game reports a menu, where the rest of the pad goes: for a game whose
@@ -240,7 +240,7 @@ public final class TouchPad extends View {
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
         tapClicks = options.tapClicks;
-        lookButtons = options.lookButtons;
+        lookButtons = options.lookButtons & (LT | RT | LB | RB);   // a finger slides between the others
         menuButtons = options.menuButtons;
         alphaPercent = Math.max(10, Math.min(100, options.alphaPercent));
         layouts = options.layouts;
@@ -346,7 +346,11 @@ public final class TouchPad extends View {
         minigame = on;
         if (camera != CAMERA_SWIPE) return;
         boolean held = false;
-        for (Touch t : touches) if (t.id >= 0 && t.kind == KIND_LOOK) { t.startX = t.x; t.startY = t.y; held = true; }
+        for (Touch t : touches) {
+            if (t.id < 0) continue;
+            if (t.kind == KIND_LOOK) { t.startX = t.x; t.startY = t.y; held = true; }
+            else held |= t.kind == KIND_BUTTON && (t.mask & lookButtons) != 0;
+        }
         if (!held) return;
         lookX = lookY = 0;
         if (on) swipe.release();

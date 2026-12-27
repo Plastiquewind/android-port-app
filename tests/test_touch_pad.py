@@ -289,6 +289,18 @@ public class TouchPadCheck implements TouchPad.Host {
             c.down(700, 342); c.move(5, 0); check(c.looks == on * 10, "another button does not turn"); c.up();
         }
     }
+    /* A minigame starts or ends while only the button that aims is held: its stick is free, and aiming goes on after it. */
+    static void firesIntoMinigame() {
+        TouchPad.Options o = options(TouchPad.CAMERA_SWIPE, null); o.lookButtons = TouchPad.RT;
+        TouchPadCheck c = new TouchPadCheck(o);
+        c.down(740, 50); c.frames(1); c.move(-20, 0); c.frames(1);
+        c.set(PLAY | MINIGAME); check(c.rx == 0 && c.rt == 255, "the camera stops, RT stays");
+        c.up(); c.frames(3); check(Choreographer.posted.isEmpty(), "no frames left");
+        c.down(X, Y); c.move(R / 2, 0); c.frames(5); c.near(0.5f, c.rx, "the minigame's stick holds"); c.up();
+        c.down(740, 50); c.set(PLAY); c.frames(1);
+        for (int i = 0; i < 10; ++i) { c.move(-6, 0); c.frames(1); }
+        check(c.rx < -8689, "RT held since the minigame aims after it: " + c.rx); c.up();
+    }
     /* Options.menuButtons: the d-pad, A and B stay over a menu, everything else there is the mouse. */
     static void menuButtons() {
         TouchPad.Options o = options(TouchPad.CAMERA_SWIPE, null);
@@ -328,7 +340,7 @@ public class TouchPadCheck implements TouchPad.Host {
         case "free": free(); break;
         case "applies": applies(); break;
         case "layouts": layouts(); break;
-        case "fires": firesAndAims(); break;
+        case "fires": firesAndAims(); firesIntoMinigame(); break;
         case "menubuttons": menuButtons(); break;
         case "places": places(); break;
         default: throw new AssertionError(args[0]);
