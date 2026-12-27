@@ -38,10 +38,12 @@ public final class PadLayouts {
     }
 
     /** The layout for a screen of this size: the one made on such a screen, else one made on another. */
-    PadLayout get(int w, int h) {
+    PadLayout get(int w, int h) { return get(w, h, PadLayout.Places.STANDARD); }
+
+    PadLayout get(int w, int h, PadLayout.Places places) {
         String line = lines.get(shape(w, h));
         if (line == null && !lines.isEmpty()) line = lines.values().iterator().next();
-        return line != null ? PadLayout.read(line) : new PadLayout();
+        return line != null ? PadLayout.read(line, places) : new PadLayout(places);
     }
 
     /** Keeps the layout for screens of this shape. False if the file could not be written; it lasts for this run then. */

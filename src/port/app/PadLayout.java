@@ -15,17 +15,56 @@ public final class PadLayout {
         FROM_Y = {'b', 't', 'b', 't', 't', 't', 't', 't', 't', 'b', 'b'};
     private static final float[] X = {115, 80, 100, 60, 155, 60, 155, -50, 50, 235, 230}, Y = {110, 165, 110, 50, 44, 50, 44, 24, 24, 40, 40},
         HALF_W = {52, 51, 77, 40, 40, 40, 40, 35, 35, 18, 18}, HALF_H = {52, 51, 77, 22, 16, 22, 16, 13, 13, 18, 18};
+
+    /** A port's own default places, for a game whose picture the standard ones would cover: TouchPad.Options.places. */
+    public static final class Places {
+        static final Places STANDARD = new Places();
+        final char[] fromX = FROM_X.clone(), fromY = FROM_Y.clone();
+        final float[] x = X.clone(), y = Y.clone(), halfW = HALF_W.clone(), halfH = HALF_H.clone();
+        final boolean[] round = new boolean[COUNT];
+
+        /** The standard places, to be changed with at() and circle(). */
+        public Places() { round[LS] = round[RS] = true; }
+
+        /** Puts an item ("rt", "rb", "ls"..., the names in write()) x and y pad units (1/400 of the screen's short side)
+         *  from an edge: 'l' or 'r', or 'c' for the middle; 't' or 'b'. */
+        public Places at(String item, char fromX, float x, char fromY, float y) {
+            int i = java.util.Arrays.asList(KEYS).indexOf(item);
+            if (i < 0 || "lrc".indexOf(fromX) < 0 || "tb".indexOf(fromY) < 0) throw new IllegalArgumentException(item);
+            this.fromX[i] = fromX; this.fromY[i] = fromY; this.x[i] = x; this.y[i] = y;
+            return this;
+        }
+
+        /** Makes a trigger or a bumper a round button of this radius. */
+        public Places circle(String item, float radius) {
+            int i = java.util.Arrays.asList(KEYS).indexOf(item);
+            if (i < LT || i > RB) throw new IllegalArgumentException(item);
+            halfW[i] = halfH[i] = radius;
+            round[i] = true;
+            return this;
+        }
+    }
+
     static final int MIN_SIZE = 50, MAX_SIZE = 200, MIN_SPLIT = 15, MAX_SPLIT = 85, SPLIT = 42;
 
-    private final char[] fromX = FROM_X.clone(), fromY = FROM_Y.clone();
-    private final float[] x = X.clone(), y = Y.clone();
+    private final Places places;
+    private final char[] fromX, fromY;
+    private final float[] x, y;
     private final int[] size = new int[COUNT];
     private final boolean[] hidden = new boolean[COUNT];
     private int split = SPLIT;
 
-    public PadLayout() { java.util.Arrays.fill(size, 100); }
+    public PadLayout() { this(Places.STANDARD); }
 
-    PadLayout copy() { return read(write()); }
+    PadLayout(Places places) {
+        this.places = places;
+        fromX = places.fromX.clone(); fromY = places.fromY.clone(); x = places.x.clone(); y = places.y.clone();
+        java.util.Arrays.fill(size, 100);
+    }
+
+    PadLayout copy() { return read(write(), places); }
+
+    boolean round(int item) { return places.round[item]; }
 
     /** The item's size in percent, 50 to 200. */
     int size(int item) { return size[item]; }
@@ -44,7 +83,7 @@ public final class PadLayout {
     }
 
     private boolean edited(int i) {
-        return fromX[i] != FROM_X[i] || fromY[i] != FROM_Y[i] || x[i] != X[i] || y[i] != Y[i] || size[i] != 100;
+        return fromX[i] != places.fromX[i] || fromY[i] != places.fromY[i] || x[i] != places.x[i] || y[i] != places.y[i] || size[i] != 100;
     }
 
     /** The item's centre and half its width and height, in pixels, on a screen of w by h. An edited item stays on the
@@ -54,7 +93,7 @@ public final class PadLayout {
         float u = Math.min(w, h) / 400f;
         float cx = fromX[i] == 'l' ? x[i] * u : fromX[i] == 'r' ? w - x[i] * u : w / 2f + x[i] * u;
         float cy = fromY[i] == 't' ? y[i] * u : h - y[i] * u;
-        float halfW = HALF_W[i] * u * size[i] / 100f, halfH = HALF_H[i] * u * size[i] / 100f;
+        float halfW = places.halfW[i] * u * size[i] / 100f, halfH = places.halfH[i] * u * size[i] / 100f;
         if (edited(i)) {
             cx = inside(cx, halfW, w);
             cy = inside(cy, halfH, h);
@@ -102,8 +141,10 @@ public final class PadLayout {
     }
 
     /** What write() gave. A part that is missing or makes no sense keeps its default. */
-    static PadLayout read(String text) {
-        PadLayout layout = new PadLayout();
+    static PadLayout read(String text) { return read(text, Places.STANDARD); }
+
+    static PadLayout read(String text, Places places) {
+        PadLayout layout = new PadLayout(places);
         for (String part : text.split(";")) {
             int at = part.indexOf('=');
             if (at < 0) continue;

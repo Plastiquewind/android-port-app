@@ -36,7 +36,8 @@ import java.util.List;
  *  buttons. A finger may slide between the face buttons; one in a corner between two face buttons presses both
  *  where it lands, one in a d-pad corner its two directions.
  *  Options.latch (off by default) names a button a double tap keeps held until its next tap, unless
- *  Options.latchBlockedBy is held. */
+ *  Options.latchBlockedBy is held. Options.places moves the default places, Options.lookButtons names buttons whose
+ *  finger also swipes the camera, and Options.menuButtons keeps those buttons in the menus. */
 public final class TouchPad extends View {
     /** What the pad sends and asks: the game's JNI, in the game's activity. */
     public interface Host {
@@ -79,6 +80,15 @@ public final class TouchPad extends View {
         public boolean tapClicks;
         /** The player's own layouts of the pad (OverlayMenu's editor changes them); null: the default one. */
         public PadLayouts layouts;
+        /** The port's own default places; null: the standard ones. Read when the pad is made. */
+        public PadLayout.Places places;
+        /** Buttons (LT, RT or XInput masks) whose finger, while it holds them, turns the camera as a swipe does, so one
+         *  thumb fires and aims. Only with CAMERA_SWIPE; 0: none. */
+        public int lookButtons;
+        /** Buttons that stay on screen while the game reports a menu, where the rest of the pad goes: for a game whose
+         *  menus have no way back by touch. Any other finger works the mouse there. "auto" still hides them while a
+         *  controller is in use. 0: "auto" hides the pad in the menus, "visible" keeps all of it. */
+        public int menuButtons;
 
         /** CAMERA_SWIPE for "swipe", else CAMERA_STICK. */
         public static int camera(String option) {
@@ -96,7 +106,8 @@ public final class TouchPad extends View {
     private static final int KIND_STICK = 1, KIND_LOOK = 2, KIND_BUTTON = 3, KIND_TOGGLE = 4;
 
     private static final class Button {
-        final int mask; final String label; final int color; final boolean round, face;
+        final int mask; final String label; final int color; final boolean face;
+        boolean round;
         final int item;     // its place in PadLayout
         float x, y, w, h;   // centre and size in pixels
         float scale = 1;
@@ -143,7 +154,7 @@ public final class TouchPad extends View {
     private final RectF rect = new RectF();
     private final android.graphics.Path path = new android.graphics.Path();
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private int mode, camera, latch, latchBlockedBy;
+    private int mode, camera, latch, latchBlockedBy, lookButtons, menuButtons;
     private boolean tapClicks, running, preview;
     /** Longest tap that clicks (Options.tapClicks), and how far it may move, in pad units. */
     private static final long TAP_MS = 350;
@@ -162,7 +173,8 @@ public final class TouchPad extends View {
     };
     private boolean swipeScheduled;
     private PadLayouts layouts;
-    private PadLayout layout = new PadLayout();
+    private final PadLayout.Places places;
+    private PadLayout layout;
     private float[][] cutouts = {};
     /** The layout editor shows the whole pad, what is hidden faintly, over the dimmed game. */
     private boolean editing, faint;
@@ -210,6 +222,8 @@ public final class TouchPad extends View {
     public TouchPad(Context context, Host host, Options options) {
         super(context);
         this.host = host;
+        places = options.places != null ? options.places : PadLayout.Places.STANDARD;
+        layout = new PadLayout(places);
         read(options);
         swipe = new SwipeCamera(100, options.swipeDeadZone);
         for (int i = 0; i < touches.length; ++i) touches[i] = new Touch();
@@ -226,6 +240,8 @@ public final class TouchPad extends View {
         latch = options.latch;
         latchBlockedBy = options.latchBlockedBy;
         tapClicks = options.tapClicks;
+        lookButtons = options.lookButtons;
+        menuButtons = options.menuButtons;
         alphaPercent = Math.max(10, Math.min(100, options.alphaPercent));
         layouts = options.layouts;
         setAlpha((editing ? Math.max(70, alphaPercent) : alphaPercent) / 100f);
@@ -238,7 +254,7 @@ public final class TouchPad extends View {
         menuCancel();
         read(options);
         if (running) pollState();
-        if (layouts != null && !editing && getWidth() > 0) { layout = layouts.get(getWidth(), getHeight()); placeAll(getWidth(), getHeight()); }
+        if (layouts != null && !editing && getWidth() > 0) { layout = layouts.get(getWidth(), getHeight(), places); placeAll(getWidth(), getHeight()); }
         invalidate();
     }
 
@@ -311,8 +327,14 @@ public final class TouchPad extends View {
         setMinigame(state > 0 && (state & STATE_MINIGAME) != 0);
         /* No pad while a controller is in use, nor in the menus (touch clicks their items there) unless the
            player asked for it always. */
-        show(mode != MODE_HIDDEN && (mode == MODE_ALWAYS || (!padInUse && !inMenu)));
+        show(mode != MODE_HIDDEN && (mode == MODE_ALWAYS || (!padInUse && (!inMenu || menuButtons != 0))));
     }
+
+    /** Only Options.menuButtons are there: over a menu. */
+    private boolean menuOnly() { return menu && menuButtons != 0; }
+
+    /** On screen and to be touched: not hidden by the player, and not left out over a menu. */
+    private boolean usable(Button b) { return !layout.hidden(b.item) && (!menuOnly() || (b.mask & menuButtons) != 0); }
 
     /** The camera finger swipes: CAMERA_SWIPE, except in a minigame that wants the stick held. */
     private boolean swiping() { return camera == CAMERA_SWIPE && !minigame; }
@@ -354,7 +376,7 @@ public final class TouchPad extends View {
         unit = Math.min(w, h) / 400f;
         float u = unit;
         swipe.setUnit(u);
-        if (layouts != null && !editing) layout = layouts.get(w, h);
+        if (layouts != null && !editing) layout = layouts.get(w, h, places);
         placeAll(w, h);
         // Between LS and RS, on the bottom edge: below the game's subtitles.
         toggleX = w / 2f; toggleY = h - 13 * u; toggleW = 40 * u; toggleH = 18 * u;
@@ -378,6 +400,7 @@ public final class TouchPad extends View {
         place(DPAD_LEFT, dpadX - d, dpadY, d, d); place(DPAD_RIGHT, dpadX + d, dpadY, d, d);
         for (Button b : buttons) {
             b.scale = layout.size(b.item) / 100f;
+            if (!b.face) b.round = layout.round(b.item);
             if (b.item == PadLayout.FACE || b.item == PadLayout.DPAD) continue;
             at = spot(b.item, w, h);
             place(b.mask, at[0], at[1], at[2] * 2, at[3] * 2);
@@ -419,7 +442,7 @@ public final class TouchPad extends View {
         editing = false;
         setAlpha(alphaPercent / 100f);
         if (keep) layouts.put(getWidth(), getHeight(), layout);
-        else layout = layouts.get(getWidth(), getHeight());
+        else layout = layouts.get(getWidth(), getHeight(), places);
         edited();
     }
 
@@ -428,7 +451,7 @@ public final class TouchPad extends View {
     void move(int item, float x, float y) { layout.move(item, x, y, getWidth(), getHeight(), cutouts); edited(); }
 
     /** The default layout, in the editor. */
-    PadLayout resetEdit() { layout = new PadLayout(); edited(); return layout; }
+    PadLayout resetEdit() { layout = new PadLayout(places); edited(); return layout; }
 
     // ------------------------------------------------------------------ touches
 
@@ -466,8 +489,8 @@ public final class TouchPad extends View {
     private Button buttonAt(float x, float y, boolean faceOnly) {
         /* A player may put buttons side by side: the one under the finger, before a neighbour's slop. */
         if (!layout.isDefault())
-            for (Button b : buttons) if (!layout.hidden(b.item) && (!faceOnly || b.face) && b.hit(x, y, 0)) return b;
-        for (Button b : buttons) if (!layout.hidden(b.item) && (!faceOnly || b.face) && b.hit(x, y, faceOnly ? 0 : 6 * unit)) return b;
+            for (Button b : buttons) if (usable(b) && (!faceOnly || b.face) && b.hit(x, y, 0)) return b;
+        for (Button b : buttons) if (usable(b) && (!faceOnly || b.face) && b.hit(x, y, faceOnly ? 0 : 6 * unit)) return b;
         return null;
     }
 
@@ -479,6 +502,7 @@ public final class TouchPad extends View {
     /** Two buttons from one finger. The d-pad and the face buttons are both a cross of four, and a corner of
      *  either (between two arms, outside the middle) presses the two arms beside it: up+left, B+Y... 0 elsewhere. */
     private int chordAt(float x, float y) {
+        if (menuOnly()) return 0;   // a menu takes one button at a time
         int corner = corner(x - dpadX, y - dpadY, dpadStep / 2, dpadStep * 1.5f + 6 * unit);
         if (corner >= 0 && !layout.hidden(PadLayout.DPAD)) return (corner & 1) != 0 ? ((corner & 2) != 0 ? DPAD_RIGHT | DPAD_DOWN : DPAD_RIGHT | DPAD_UP)
             : ((corner & 2) != 0 ? DPAD_LEFT | DPAD_DOWN : DPAD_LEFT | DPAD_UP);
@@ -489,7 +513,7 @@ public final class TouchPad extends View {
 
     /** On the move stick where it rests, which a player may have put on the camera's side. */
     private boolean onStick(float x, float y, float slop) {
-        return !layout.hidden(PadLayout.STICK) && Math.hypot(x - stickHomeX, y - stickHomeY) <= stickRadius + slop;
+        return !menuOnly() && !layout.hidden(PadLayout.STICK) && Math.hypot(x - stickHomeX, y - stickHomeY) <= stickRadius + slop;
     }
 
     /** Which corner of a cross a point is in (bit 0 right, bit 1 down), relative to the cross's middle: past
@@ -502,15 +526,22 @@ public final class TouchPad extends View {
     /** What a finger already on the d-pad or the face buttons holds where it is now: a button of that group
      *  (no slop, so the corners and gaps stay reachable) or a chord of it; 0 outside the group. */
     private int groupAt(int group, float x, float y) {
-        for (Button b : buttons) if ((b.mask & group) != 0 && b.hit(x, y, 0)) return b.mask;
+        for (Button b : buttons) if ((b.mask & group) != 0 && usable(b) && b.hit(x, y, 0)) return b.mask;
         int chord = chordAt(x, y);
         return (chord & group) == chord ? chord : 0;
     }
 
     /** Another finger than t still turns the camera. */
     private boolean looking(Touch t) {
-        for (Touch o : touches) if (o != t && o.id >= 0 && o.kind == KIND_LOOK) return true;
+        for (Touch o : touches) if (o != t && o.id >= 0 && (o.kind == KIND_LOOK || looks(o))) return true;
         return false;
+    }
+
+    /** Holds a button and turns the camera with it (Options.lookButtons). */
+    private boolean looks(Touch t) { return t.kind == KIND_BUTTON && (t.mask & lookButtons) != 0 && swiping(); }
+
+    private void swipeBy(Touch t, long timeMs) {
+        if (!host.look(t.x - t.lastX, t.y - t.lastY, timeMs)) swipe.move(t.x - t.lastX, t.y - t.lastY);
     }
 
     private void scheduleSwipe() {
@@ -570,6 +601,7 @@ public final class TouchPad extends View {
                     else t.plain = true;
                     performHapticFeedback(latched ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.VIRTUAL_KEY);
                 } else performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                if (looks(t) && !looking(t)) { swipe.begin(); scheduleSwipe(); }
             } else if (x < stickSplit || onStick(x, y, 0)) {
                 if (layout.hidden(PadLayout.STICK)) { t.id = -1; break; }   // the player has it off: nothing there
                 t.kind = KIND_STICK; stickX = x; stickY = y; moveX = moveY = 0;
@@ -591,8 +623,9 @@ public final class TouchPad extends View {
                     if (len > 1) { stickX += (dx - dx / len) * stickRadius; stickY += (dy - dy / len) * stickRadius; dx /= len; dy /= len; }
                     moveX = dx; moveY = -dy;
                 } else if (t.kind == KIND_LOOK && swiping()) {
-                    if (!host.look(t.x - t.lastX, t.y - t.lastY, event.getEventTime()))
-                        swipe.move(t.x - t.lastX, t.y - t.lastY);
+                    swipeBy(t, event.getEventTime());
+                } else if (looks(t)) {
+                    swipeBy(t, event.getEventTime());
                 } else if (t.kind == KIND_LOOK) {
                     /* A stick where the finger landed, held where the finger rests; past the rim it follows
                        the finger, like the move stick. */
@@ -620,6 +653,7 @@ public final class TouchPad extends View {
             if (t != null) {
                 if (t.kind == KIND_STICK) moveX = moveY = 0;
                 else if (t.kind == KIND_LOOK) { lookX = lookY = 0; if (swiping() && !looking(t)) swipe.release(); }
+                else if (looks(t) && !looking(t)) { lookX = lookY = 0; swipe.release(); }
                 if (t.plain && latch != 0 && t.mask == latch) latchUpTime = android.os.SystemClock.uptimeMillis();
                 /* Options.tapClicks: a quick tap off the buttons clicks where it landed. */
                 if (tapClicks && (t.kind == KIND_STICK || t.kind == KIND_LOOK) && !t.moved
@@ -751,14 +785,14 @@ public final class TouchPad extends View {
         int held = latched ? latch : 0;
         for (Touch t : touches) if (t.id >= 0) held |= t.mask;
         drawSticks(canvas);
-        for (Button b : buttons) if (visible(b.item)) drawButton(canvas, b, (held & b.mask) != 0);
+        for (Button b : buttons) if ((editing || preview || usable(b)) && visible(b.item)) drawButton(canvas, b, (held & b.mask) != 0);
         faint = false;
         Button held1 = latched ? button(latch) : null;
         if (held1 != null) {   // a dot under the latched button: it stays held
             paint.setStyle(Paint.Style.FILL); paint.setColor(0xE0FFFFFF);
             canvas.drawCircle(held1.x, held1.y + held1.h / 2 + 7 * unit, 3.5f * unit, paint);
         }
-        if (layout.hidden(PadLayout.FACE)) return;
+        if (layout.hidden(PadLayout.FACE) || menuOnly() && !preview && !editing) return;
         /* Faint dots in the corners between face buttons: a finger there presses both. */
         paint.setStyle(Paint.Style.FILL); paint.setColor(0x40FFFFFF);
         for (int[] pair : FACE_PAIRS) {
@@ -775,6 +809,7 @@ public final class TouchPad extends View {
     /** The move stick (its base where the thumb holds it, or a faint home position) and the camera stick
      *  where its finger holds it. */
     private void drawSticks(Canvas canvas) {
+        if (menuOnly() && !preview && !editing) return;
         boolean stickHeld = false;
         for (Touch t : touches) stickHeld |= t.id >= 0 && t.kind == KIND_STICK;
         float cx = stickHeld ? stickX : stickHomeX, cy = stickHeld ? stickY : stickHomeY;

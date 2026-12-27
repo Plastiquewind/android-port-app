@@ -36,6 +36,19 @@ public class PadLayoutCheck {
             check(l.isDefault() && l.split() == 42 && l.split() / 100f == 0.42f, "the default");
         }
     }
+    /* A port's own default places: the default there, kept through saving, and the standard ones stay as they were. */
+    static void places() throws Exception {
+        PadLayout.Places own = new PadLayout.Places().at("rt", 'r', 222, 'b', 128).circle("rt", 31);
+        PadLayout l = new PadLayout(own);
+        at(l, PadLayout.RT, 1920, 1080, 1920 - 222 * 2.7f, 1080 - 128 * 2.7f, "RT"); check(l.isDefault() && l.round(PadLayout.RT), "a default");
+        check(l.copy().isDefault() && !new PadLayout().round(PadLayout.RT), "copied; the standard one is untouched");
+        File f = file(); PadLayouts all = new PadLayouts(f);
+        check(all.get(1920, 1080, own).isDefault(), "no file: the port's");
+        l.size(PadLayout.LB, 150); all.put(1920, 1080, l);
+        l = new PadLayouts(f).get(1920, 1080, own);
+        at(l, PadLayout.RT, 1920, 1080, 1920 - 222 * 2.7f, 1080 - 128 * 2.7f, "RT read back"); check(l.size(PadLayout.LB) == 150, "with the change");
+        f.delete();
+    }
     static PadLayout edited() {
         PadLayout l = new PadLayout();
         l.move(PadLayout.FACE, 1500, 500, 1920, 1080, NONE); l.size(PadLayout.FACE, 130);
@@ -104,7 +117,7 @@ class PadLayoutTests(unittest.TestCase):
             raise AssertionError(result.stderr.decode('utf-8', 'replace'))
 
     def test_checks(self):
-        for name in ('defaults', 'saved', 'fits', 'broken'):
+        for name in ('defaults', 'places', 'saved', 'fits', 'broken'):
             with self.subTest(name):
                 result = subprocess.run([self.java, '-cp', self.folder / 'out', 'port.app.PadLayoutCheck', name],
                                         capture_output=True, timeout=60)

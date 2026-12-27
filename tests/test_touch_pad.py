@@ -92,20 +92,23 @@ public class TouchPadCheck implements TouchPad.Host {
     static final int PLAY = 1, MENU = 32, MINIGAME = 128;
     /* The view is 800 x 400, so a pad unit is one pixel and the stick's radius 52; (450, 200) is camera side, no button. */
     static final float X = 450, Y = 200, R = 52;
-    int state = PLAY, lx, rx, ry, looks, buttons; boolean mouseLike, active;
+    int state = PLAY, lx, rx, ry, looks, buttons, rt, clicks; float dx, dy; boolean mouseLike, active;
     long ns = 1_000_000_000L; float x, y;
     final TouchPad pad;
     TouchPadCheck(int camera) { this(camera, null); }
-    TouchPadCheck(int camera, PadLayouts layouts) {
-        TouchPad.Options o = new TouchPad.Options(); o.camera = camera; o.layouts = layouts;
+    TouchPadCheck(int camera, PadLayouts layouts) { this(options(camera, layouts)); }
+    static TouchPad.Options options(int camera, PadLayouts layouts) {
+        TouchPad.Options o = new TouchPad.Options(); o.camera = camera; o.layouts = layouts; return o;
+    }
+    TouchPadCheck(TouchPad.Options o) {
         Choreographer.posted.clear(); Handler.delayed = null;
         pad = new TouchPad(null, this, o); pad.onSizeChanged(800, 400, 0, 0); pad.start();
         check(pad.showing(), "shown in play");
     }
     public int gameState() { return state; }
-    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { active = a; buttons = b; this.lx = lx; this.rx = rx; this.ry = ry; }
-    public void pointer(float x, float y) {} public void mouseButton(boolean d) {} public void mouseWheel(int d) {}
-    public boolean look(float dx, float dy, long t) { ++looks; return mouseLike; }
+    public void pad(boolean a, int b, int lt, int rt, int lx, int ly, int rx, int ry) { active = a; buttons = b; this.rt = rt; this.lx = lx; this.rx = rx; this.ry = ry; }
+    public void pointer(float x, float y) { ++clicks; } public void mouseButton(boolean d) {} public void mouseWheel(int d) {}
+    public boolean look(float dx, float dy, long t) { ++looks; this.dx += dx; this.dy += dy; return mouseLike; }
 
     static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
     void near(float want, int got, String what) { check(Math.abs(want - got / 32767f) < 0.01f, what + ": " + got / 32767f + ", want " + want); }
@@ -272,6 +275,47 @@ public class TouchPadCheck implements TouchPad.Host {
         check(at[0] - at[2] >= 40 && at[1] == 200, "beside the cutout: " + at[0]);
         file.delete();
     }
+    /* Options.lookButtons: the finger that holds RT also swipes the camera, by deltas or by the stick; not by default. */
+    static void firesAndAims() {
+        for (int on = 0; on < 2; ++on) for (int mouse = 0; mouse < 2; ++mouse) {
+            TouchPad.Options o = options(TouchPad.CAMERA_SWIPE, null); o.lookButtons = on * TouchPad.RT;
+            TouchPadCheck c = new TouchPadCheck(o); c.mouseLike = mouse == 1;
+            c.down(740, 50); check(c.rt == 255, "RT pressed"); c.frames(1);
+            for (int i = 0; i < 10; ++i) { c.move(-6, 3); c.frames(1); }
+            check(c.rt == 255, "still held far from the button");
+            check(c.looks == on * 10 && c.dx == on * -60 && c.dy == on * 30, "asked for each move: " + c.looks);
+            check(on == 1 && mouse == 0 ? c.rx < -8689 : c.rx == 0, "the stick turns only without deltas: " + c.rx);
+            c.up(); c.frames(3); check(c.rt == 0 && c.rx == 0 && Choreographer.posted.isEmpty(), "all let go");
+            c.down(700, 342); c.move(5, 0); check(c.looks == on * 10, "another button does not turn"); c.up();
+        }
+    }
+    /* Options.menuButtons: the d-pad, A and B stay over a menu, everything else there is the mouse. */
+    static void menuButtons() {
+        TouchPad.Options o = options(TouchPad.CAMERA_SWIPE, null);
+        o.menuButtons = TouchPad.A | TouchPad.B | TouchPad.DPAD_UP | TouchPad.DPAD_DOWN | TouchPad.DPAD_LEFT | TouchPad.DPAD_RIGHT;
+        TouchPadCheck c = new TouchPadCheck(o);
+        c.set(MENU); check(c.pad.showing() && c.active, "stays in a menu");
+        check(!c.drawn(115, 290), "without its stick");
+        check(c.pressed(700, 342) == TouchPad.A && c.pressed(752, 290) == TouchPad.B && c.pressed(80, 131) == TouchPad.DPAD_UP, "its buttons press");
+        check(c.clicks == 0, "and are no mouse");
+        c.down(752, 290); c.set(PLAY); check(c.buttons == 0, "play starts with nothing held"); c.up();
+        check(c.pressed(648, 290) == TouchPad.X && c.drawn(115, 290), "the whole pad is back in play");
+        c.set(MENU);
+        check(c.pressed(648, 290) == 0 && c.pressed(740, 50) == 0 && c.rt == 0 && c.pressed(115, 290) == 0, "X, RT and the stick are gone");
+        check(c.clicks > 0, "a finger there is the mouse"); int at = c.clicks;
+        check(c.pressed(726, 316) == 0 && c.pressed(105, 140) == 0, "no two at once"); check(c.clicks > at, "the corners are the mouse too");
+        o = options(TouchPad.CAMERA_SWIPE, null); c = new TouchPadCheck(o); c.set(MENU); check(!c.pad.showing(), "not by default");
+    }
+    /* Options.places: a port's own default places and a round trigger. */
+    static void places() {
+        TouchPad.Options o = options(TouchPad.CAMERA_STICK, null);
+        o.places = new PadLayout.Places().at("rt", 'r', 222, 'b', 128).circle("rt", 31);
+        TouchPadCheck c = new TouchPadCheck(o);
+        c.down(578, 272); check(c.rt == 255, "RT at its new place"); c.up();
+        c.down(740, 50); check(c.rt == 0, "not at the old one"); c.up();
+        c.down(606, 244 - 6); check(c.rt == 0, "round: nothing in its corner"); c.up();
+        check(c.pressed(700, 342) == TouchPad.A, "the rest where it was");
+    }
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
         case "held": heldStick(TouchPad.CAMERA_SWIPE); heldStick(TouchPad.CAMERA_STICK); break;
@@ -284,6 +328,9 @@ public class TouchPadCheck implements TouchPad.Host {
         case "free": free(); break;
         case "applies": applies(); break;
         case "layouts": layouts(); break;
+        case "fires": firesAndAims(); break;
+        case "menubuttons": menuButtons(); break;
+        case "places": places(); break;
         default: throw new AssertionError(args[0]);
         }
     }
@@ -342,6 +389,15 @@ class TouchPadTest(unittest.TestCase):
 
     def test_the_players_layout(self):
         self.check('layouts')
+
+    def test_a_button_that_also_aims(self):
+        self.check('fires')
+
+    def test_buttons_that_stay_in_menus(self):
+        self.check('menubuttons')
+
+    def test_the_ports_own_places(self):
+        self.check('places')
 
     def test_menu_releases_the_stick(self):
         self.check('menu')
